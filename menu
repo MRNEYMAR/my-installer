@@ -395,6 +395,218 @@ trojan_menu() {
   done
 }
 
+days_remaining() {
+  local exp_date="$1"
+  local now_s exp_s diff
+  now_s=$(date -u +%s)
+  exp_s=$(date -u -d "$exp_date" +%s 2>/dev/null || echo 0)
+  if (( exp_s == 0 )); then
+    echo "N/A"
+    return
+  fi
+  diff=$(( (exp_s - now_s) / 86400 ))
+  if (( diff < 0 )); then
+    echo "EXPIRED ($((-diff))d ago)"
+  elif (( diff == 0 )); then
+    echo "TODAY"
+  else
+    echo "${diff} days"
+  fi
+}
+
+ssh_user_online() {
+  local u="$1"
+  if pgrep -u "$u" sshd >/dev/null 2>&1 || who 2>/dev/null | awk '{print $1}' | grep -qx "$u"; then
+    echo "ONLINE"
+  else
+    echo "OFFLINE"
+  fi
+}
+
+xray_user_online() {
+  local u="$1"
+  if [[ -r /var/log/xray/access.log ]]; then
+    if tail -n 200 /var/log/xray/access.log 2>/dev/null | grep -q "email: ${u}\b"; then
+      echo "RECENT"
+      return
+    fi
+  fi
+  echo "-"
+}
+
+list_all_accounts() {
+  echo -e "${BLUE}==================================================================${RESET}"
+  echo -e "${WHITE}           ALL ACCOUNTS (SSH-WS / TROJAN / VLESS)${RESET}"
+  echo -e "${BLUE}==================================================================${RESET}"
+  printf "%-8s %-16s %-12s %-18s %-8s\n" "PROTO" "USERNAME" "EXPIRES" "REMAINING" "STATUS"
+  echo "------------------------------------------------------------------"
+  local found=0
+  if [[ -s "$SSH_DB" ]]; then
+    while IFS='|' read -r u p e; do
+      [[ -z "$u" ]] && continue
+      found=1
+      printf "%-8s %-16s %-12s %-18s %-8s\n" "SSH-WS" "$u" "$e" "$(days_remaining "$e")" "$(ssh_user_online "$u")"
+    done < "$SSH_DB"
+  fi
+  if [[ -s "$TROJAN_DB" ]]; then
+    while IFS='|' read -r u p e; do
+      [[ -z "$u" ]] && continue
+      found=1
+      printf "%-8s %-16s %-12s %-18s %-8s\n" "Trojan" "$u" "$e" "$(days_remaining "$e")" "$(xray_user_online "$u")"
+    done < "$TROJAN_DB"
+  fi
+  if [[ -s "$VLESS_DB" ]]; then
+    while IFS='|' read -r u p e; do
+      [[ -z "$u" ]] && continue
+      found=1
+      printf "%-8s %-16s %-12s %-18s %-8s\n" "VLESS" "$u" "$e" "$(days_remaining "$e")" "$(xray_user_online "$u")"
+    done < "$VLESS_DB"
+  fi
+  (( found == 0 )) && echo "No accounts found yet."
+  echo -e "${BLUE}==================================================================${RESET}"
+}
+
+list_expired_accounts() {
+  echo -e "${BLUE}==================================================================${RESET}"
+  echo -e "${RED}                   EXPIRED ACCOUNTS${RESET}"
+  echo -e "${BLUE}==================================================================${RESET}"
+  printf "%-8s %-16s %-12s %-18s\n" "PROTO" "USERNAME" "EXPIRED ON" "STATUS"
+  echo "------------------------------------------------------------------"
+  local now_s exp_s count=0
+  now_s=$(date -u +%s)
+  for pair in "SSH-WS:$SSH_DB" "Trojan:$TROJAN_DB" "VLESS:$VLESS_DB"; do
+    local proto="${pair%%:*}" db="${pair##*:}"
+    [[ -s "$db" ]] || continue
+    while IFS='|' read -r u p e; do
+      [[ -z "$u" || -z "$e" ]] && continue
+      exp_s=$(date -u -d "$e" +%s 2>/dev/null || echo 0)
+      if (( exp_s > 0 && exp_s < now_s )); then
+        count=$((count + 1))
+        printf "%-8s %-16s %-12s %-18s\n" "$proto" "$u" "$e" "$(days_remaining "$e")"
+      fi
+    done < "$db"
+  done
+  (( count == 0 )) && echo "No expired accounts."
+  echo -e "${BLUE}==================================================================${RESET}"
+}
+
+purge_expired_accounts() {
+  local now_s exp_s purged=0
+  now_s=$(date -u +%s)
+
+  if [[ -s "$SSH_DB" ]]; then
+    while IFS='|' read -r u p e; do
+      [[ -z "$u" || -z "$e" ]] && continue
+      exp_s=$(date -u -d "$e" +%s 2>/dev/null || echo 0)
+      if (( exp_s > 0 && exp_s < now_s )); then
+        userdel -f "$u" 2>/dev/null || true
+        sed -i "/^${u}|/d" "$SSH_DB"
+        echo "Removed expired SSH-WS user: $u"
+        purged=$((purged + 1))
+      fi
+    done < <(cat "$SSH_DB")
+  fi
+
+  if [[ -s "$TROJAN_DB" ]]; then
+    while IFS='|' read -r u p e; do
+      [[ -z "$u" || -z "$e" ]] && continue
+      exp_s=$(date -u -d "$e" +%s 2>/dev/null || echo 0)
+      if (( exp_s > 0 && exp_s < now_s )); then
+        xray_del_client "trojan-ws" "$u" 2>/dev/null || true
+        sed -i "/^${u}|/d" "$TROJAN_DB"
+        echo "Removed expired Trojan user: $u"
+        purged=$((purged + 1))
+      fi
+    done < <(cat "$TROJAN_DB")
+  fi
+
+  if [[ -s "$VLESS_DB" ]]; then
+    while IFS='|' read -r u p e; do
+      [[ -z "$u" || -z "$e" ]] && continue
+      exp_s=$(date -u -d "$e" +%s 2>/dev/null || echo 0)
+      if (( exp_s > 0 && exp_s < now_s )); then
+        xray_del_client "vless-ws" "$u" 2>/dev/null || true
+        sed -i "/^${u}|/d" "$VLESS_DB"
+        echo "Removed expired VLESS user: $u"
+        purged=$((purged + 1))
+      fi
+    done < <(cat "$VLESS_DB")
+  fi
+
+  echo "Done. Purged ${purged} expired account(s)."
+}
+
+accounts_manager() {
+  while true; do
+    clear 2>/dev/null || true
+    echo -e "${BLUE}==========================================${RESET}"
+    echo -e "${WHITE}   ACCOUNT CENTER (ALL / EXPIRED / DEL)${RESET}"
+    echo -e "${BLUE}==========================================${RESET}"
+    echo "1) View All Accounts (Status & Days Left)"
+    echo "2) View Connected / Online SSH Sessions"
+    echo "3) View Expired Accounts Only"
+    echo "4) Delete an Account (SSH / Trojan / VLESS)"
+    echo "5) Purge ALL Expired Accounts"
+    echo "0) Back"
+    echo -e "${BLUE}------------------------------------------${RESET}"
+    read -r -p "Select option: " opt
+    echo ""
+    case "$opt" in
+      1) list_all_accounts; pause ;;
+      2)
+        echo "=== Online SSH-WS Sessions ==="
+        who || true
+        echo ""
+        echo "=== Active SSH Processes ==="
+        ps -ef | grep '[s]shd:' | grep -v '\[priv\]' | grep -v 'listener' || echo "No active sessions."
+        pause
+        ;;
+      3) list_expired_accounts; pause ;;
+      4)
+        list_all_accounts
+        echo ""
+        echo "Protocol to delete from: 1) SSH-WS   2) Trojan   3) VLESS"
+        read -r -p "Choice: " p_ch
+        read -r -p "Username to delete: " u_del
+        [[ -z "$u_del" ]] && { echo "Cancelled."; pause; continue; }
+        case "$p_ch" in
+          1)
+            userdel -f "$u_del" 2>/dev/null || true
+            sed -i "/^${u_del}|/d" "$SSH_DB"
+            echo "Deleted SSH-WS account: $u_del"
+            ;;
+          2)
+            if xray_del_client "trojan-ws" "$u_del"; then
+              sed -i "/^${u_del}|/d" "$TROJAN_DB"
+              echo "Deleted Trojan account: $u_del"
+            fi
+            ;;
+          3)
+            if xray_del_client "vless-ws" "$u_del"; then
+              sed -i "/^${u_del}|/d" "$VLESS_DB"
+              echo "Deleted VLESS account: $u_del"
+            fi
+            ;;
+          *) echo "Invalid protocol choice." ;;
+        esac
+        pause
+        ;;
+      5)
+        list_expired_accounts
+        echo ""
+        read -r -p "Purge ALL expired accounts above? Type YES: " confirm
+        if [[ "$confirm" == "YES" ]]; then
+          purge_expired_accounts
+        else
+          echo "Cancelled."
+        fi
+        pause
+        ;;
+      0) return ;;
+      *) echo "Invalid option."; pause ;;
+    esac
+  done
+}
 draw_dashboard() {
   clear 2>/dev/null || true
 
@@ -533,7 +745,7 @@ draw_dashboard() {
   hr_mid
   row "  01  SSH ACCOUNT MANAGEMENT      07  CHECK BANDWIDTH" \
       "  ${YELLOW}01${RESET}  SSH ACCOUNT MANAGEMENT      ${YELLOW}07${RESET}  CHECK BANDWIDTH"
-  row "  02  TROJAN MANAGEMENT           08  ONLINE SSH ACCOUNTS" \
+  row "  02  TROJAN MANAGEMENT           08  ACCOUNTS & EXPIRY  " \
       "  ${YELLOW}02${RESET}  TROJAN MANAGEMENT           ${YELLOW}08${RESET}  ONLINE SSH ACCOUNTS"
   row "  03  VLESS MANAGEMENT            09  SERVER DIAGNOSTICS" \
       "  ${YELLOW}03${RESET}  VLESS MANAGEMENT            ${YELLOW}09${RESET}  SERVER DIAGNOSTICS"
@@ -576,7 +788,7 @@ while true; do
       command -v vnstat >/dev/null 2>&1 && vnstat || echo "vnstat not installed."
       pause
       ;;
-    08|8) who || true; pause ;;
+    08|8) accounts_manager ;;
     09|9)
       echo "Domain : ${DOMAIN}"
       [[ -r "$TLS_CERT_FILE" ]] && openssl x509 -in "$TLS_CERT_FILE" -noout -subject -dates || echo "Cert missing."
