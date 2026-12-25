@@ -910,10 +910,8 @@ draw_dashboard() {
       "$(printf "  ${WHITE}%-10s${RESET} ${c_t}%-10s${RESET} %-9s %-8s %s" "Trojan" "$s_trojan" "$c_trojan" "10002" "0")"
   row "$(printf "  %-10s %-10s %-9s %-8s %s" "VLESS" "$s_vless" "$c_vless" "10001" "0")" \
       "$(printf "  ${WHITE}%-10s${RESET} ${c_v}%-10s${RESET} %-9s %-8s %s" "VLESS" "$s_vless" "$c_vless" "10001" "0")"
-  row "$(printf "  %-10s %-10s %-9s %-8s %s" "VMess" "$s_vmess" "$c_vmess" "10004" "0")" \
-      "$(printf "  ${WHITE}%-10s${RESET} ${c_m}%-10s${RESET} %-9s %-8s %s" "VMess" "$s_vmess" "$c_vmess" "10004" "0")"
-  row "$(printf "  %-10s %-10s %-9s %-8s %s" "VMess" "$s_vmess" "$c_vmess" "10004" "0")" \
-      "$(printf "  ${WHITE}%-10s${RESET} ${c_m}%-10s${RESET} %-9s %-8s %s" "VMess" "$s_vmess" "$c_vmess" "10004" "0")"
+  row "$(printf "  %-10s %-10s %-9s %-8s %s" "VMESS" "$s_vmess" "$c_vmess" "10004" "0")" \
+      "$(printf "  ${WHITE}%-10s${RESET} ${c_m}%-10s${RESET} %-9s %-8s %s" "VMESS" "$s_vmess" "$c_vmess" "10004" "0")"
   hr_bot
 
   # MAIN MENU (2 columns: 01-07 left, 08-14 right)

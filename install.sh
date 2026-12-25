@@ -374,7 +374,58 @@ case "$MODE" in
     [[ -s "$CERT_FILE" ]] || fail "Certificate file not found or empty: ${CERT_FILE}"
     [[ -s "$KEY_FILE" ]] || fail "Private key file not found or empty: ${KEY_FILE}"
     install_application
-    echo "${LOG_PREFIX}: full installation complete for ${DOMAIN}."
+    
+# --- Auto-configure VMess WS (port 10004, /vmess, Connection "upgrade") ---
+python3 - <<'PYEOF'
+import json, uuid
+cfg = "/usr/local/etc/xray/config.json"
+with open(cfg, "r") as f:
+    d = json.load(f)
+ib = d.setdefault("inbounds", [])
+if not any(x.get("tag") == "vmess-ws" for x in ib):
+    ib.append({
+        "tag": "vmess-ws",
+        "listen": "127.0.0.1",
+        "port": 10004,
+        "protocol": "vmess",
+        "settings": {"clients": [{"id": str(uuid.uuid4()), "alterId": 0, "level": 0, "email": "default-vmess"}]},
+        "streamSettings": {"network": "ws", "wsSettings": {"path": "/vmess"}}
+    })
+    with open(cfg, "w") as f:
+        json.dump(d, f, indent=2)
+PYEOF
+
+python3 - <<'PYEOF'
+p = "/etc/nginx/sites-available/myapp.conf"
+with open(p, "r") as f:
+    t = f.read()
+block = """    location ^~ /vmess {
+        proxy_redirect off;
+        proxy_pass http://127.0.0.1:10004;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+
+"""
+if "/vmess" not in t:
+    for anchor in ("    location ^~ /vless", "    location /vless"):
+        if anchor in t:
+            t = t.replace(anchor, block + anchor, 1)
+            break
+    with open(p, "w") as f:
+        f.write(t)
+PYEOF
+xray run -test -config /usr/local/etc/xray/config.json && systemctl restart xray
+nginx -t && systemctl reload nginx
+# --- End VMess WS ---
+echo "${LOG_PREFIX}: full installation complete for ${DOMAIN}."
     echo "Type 'menu' to open the VPS management menu."
     ;;
 esac
