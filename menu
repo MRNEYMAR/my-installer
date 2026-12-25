@@ -818,9 +818,10 @@ draw_dashboard() {
   c_ssh=$(count_lines "$SSH_DB")
   c_vless=$(count_lines "$VLESS_DB")
   c_trojan=$(count_lines "$TROJAN_DB")
+  c_vmess=$(count_lines "$VMESS_DB")
   online_ssh=$(who 2>/dev/null | wc -l || echo 0)
 
-  local s_ssh="DOWN" s_nginx="DOWN" s_xray="DOWN" s_sshws="DOWN" s_vless="DOWN" s_trojan="DOWN"
+  local s_ssh="DOWN" s_nginx="DOWN" s_xray="DOWN" s_sshws="DOWN" s_vless="DOWN" s_trojan="DOWN" s_vmess="DOWN"
   local health_pts=0
   service_active ssh || service_active sshd && { s_ssh="ACTIVE"; health_pts=$((health_pts + 2)); }
   service_active nginx && { s_nginx="ACTIVE"; health_pts=$((health_pts + 2)); }
@@ -828,6 +829,7 @@ draw_dashboard() {
   service_active sshws && { s_sshws="ACTIVE"; health_pts=$((health_pts + 2)); }
   port_listening 10001 && s_vless="ACTIVE"
   port_listening 10002 && s_trojan="ACTIVE"
+  port_listening 10004 && s_vmess="ACTIVE"
   [[ -r "$CONFIG_FILE" ]] && health_pts=$((health_pts + 2))
   local health_pct=$((health_pts * 10))
   local db_state="MISSING"
@@ -896,16 +898,19 @@ draw_dashboard() {
   row "  Protocol   Status     Accounts  Port     Online" \
       "  ${WHITE}Protocol   Status     Accounts  Port     Online${RESET}"
   hr_mid
-  local c_s c_t c_v
+  local c_s c_t c_v c_m
   c_s=$( [[ "$s_sshws" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
   c_t=$( [[ "$s_trojan" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
   c_v=$( [[ "$s_vless" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
+  c_m=$( [[ "$s_vmess" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
   row "$(printf "  %-10s %-10s %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "10003" "$online_ssh")" \
       "$(printf "  ${WHITE}%-10s${RESET} ${c_s}%-10s${RESET} %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "10003" "$online_ssh")"
   row "$(printf "  %-10s %-10s %-9s %-8s %s" "Trojan" "$s_trojan" "$c_trojan" "10002" "0")" \
       "$(printf "  ${WHITE}%-10s${RESET} ${c_t}%-10s${RESET} %-9s %-8s %s" "Trojan" "$s_trojan" "$c_trojan" "10002" "0")"
   row "$(printf "  %-10s %-10s %-9s %-8s %s" "VLESS" "$s_vless" "$c_vless" "10001" "0")" \
       "$(printf "  ${WHITE}%-10s${RESET} ${c_v}%-10s${RESET} %-9s %-8s %s" "VLESS" "$s_vless" "$c_vless" "10001" "0")"
+  row "$(printf "  %-10s %-10s %-9s %-8s %s" "VMess" "$s_vmess" "$c_vmess" "10004" "0")" \
+      "$(printf "  ${WHITE}%-10s${RESET} ${c_m}%-10s${RESET} %-9s %-8s %s" "VMess" "$s_vmess" "$c_vmess" "10004" "0")"
   hr_bot
 
   # MAIN MENU (2 columns)
