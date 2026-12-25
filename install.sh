@@ -100,7 +100,9 @@ CERTBOT_STANDALONE=${CERTBOT_STANDALONE}
 EOF
   chmod 0640 "/etc/${APP_NAME}/config.env"
 
-  # Add your app runtime setup and systemd service enablement here.
+  # Install the interactive 'menu' CLI
+  [[ -f "${SRC_DIR}/menu" ]] || fail "menu script not found in archive."
+  install -m 0755 "${SRC_DIR}/menu" /usr/local/bin/menu
 }
 
 case "$MODE" in
@@ -112,5 +114,6 @@ case "$MODE" in
     [[ -s "$KEY_FILE" ]] || fail "Private key file not found or empty: ${KEY_FILE}"
     install_application
     echo "${LOG_PREFIX}: full installation complete for ${DOMAIN}."
+    echo "Type 'menu' to open the VPS management menu."
     ;;
 esac

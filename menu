@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+CONFIG_FILE="/etc/myapp/config.env"
+[[ -r "$CONFIG_FILE" ]] && source "$CONFIG_FILE"
+
+show_header() {
+  clear 2>/dev/null || true
+  echo "=========================================="
+  echo "   VPS Management Menu (${DOMAIN:-unconfigured})"
+  echo "=========================================="
+  echo "1) Service & Domain Status"
+  echo "2) Check TLS Certificate"
+  echo "3) Show Open Ports (80/443)"
+  echo "4) System Resources (CPU/RAM/Disk)"
+  echo "5) Renew SSL Certificate (dry run)"
+  echo "0) Exit"
+  echo "------------------------------------------"
+}
+
+while true; do
+  show_header
+  read -r -p "Select an option: " choice
+  echo ""
+  case "$choice" in
+    1)
+      echo "Domain : ${DOMAIN:-not set}"
+      echo "Cert   : ${TLS_CERT_FILE:-not set}"
+      echo "Key    : ${TLS_KEY_FILE:-not set}"
+      systemctl is-active certbot.timer >/dev/null 2>&1 && echo "Certbot Timer: active" || echo "Certbot Timer: inactive"
+      ;;
+    2)
+      if [[ -r "${TLS_CERT_FILE:-}" ]]; then
+        openssl x509 -in "$TLS_CERT_FILE" -noout -subject -dates
+      else
+        echo "Certificate file not found: ${TLS_CERT_FILE:-none}"
+      fi
+      ;;
+    3)
+      ss -tlnp '( sport = :80 or sport = :443 )' || true
+      ;;
+    4)
+      echo "Uptime: $(uptime -p)"
+      free -h
+      echo ""
+      df -h /
+      ;;
+    5)
+      certbot renew --dry-run
+      ;;
+    0)
+      echo "Exiting."
+      exit 0
+      ;;
+    *)
+      echo "Invalid option: $choice"
+      ;;
+  esac
+  echo ""
+  read -r -p "Press Enter to return to menu..." _
+done
