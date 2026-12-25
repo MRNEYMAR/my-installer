@@ -86,6 +86,16 @@ pause() {
 }
 
 # --- SSH-WS Management ---
+PAYLOAD_FILE="/etc/myapp/payload.txt"
+
+get_saved_payload() {
+  if [[ -s "$PAYLOAD_FILE" ]]; then
+    cat "$PAYLOAD_FILE"
+  else
+    echo "GET / HTTP/1.1[crlf]Host: ${DOMAIN}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
+  fi
+}
+
 ssh_menu() {
   while true; do
     clear 2>/dev/null || true
@@ -96,6 +106,8 @@ ssh_menu() {
     echo "2) List SSH-WS Users"
     echo "3) Delete SSH-WS User"
     echo "4) Show Connection Info"
+    echo "5) Generate & Save Custom Payload"
+    echo "6) Update SSH Server Banner"
     echo "0) Back"
     echo -e "${BLUE}------------------------------------------${RESET}"
     read -r -p "Select option: " opt
@@ -116,15 +128,27 @@ ssh_menu() {
         useradd -e "$exp_date" -s /bin/false -M "$user"
         echo "${user}:${pass}" | chpasswd
         echo "${user}|${pass}|${exp_date}" >> "$SSH_DB"
+        saved_payload="$(get_saved_payload)"
         echo ""
-        echo "=== SSH-WS Account Created ==="
-        echo "Host     : ${DOMAIN}"
-        echo "Username : ${user}"
-        echo "Password : ${pass}"
-        echo "Port TLS : 443"
-        echo "Port HTTP: 80"
-        echo "Payload  : GET / HTTP/1.1[crlf]Host: ${DOMAIN}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
-        echo "Expires  : ${exp_date}"
+        echo -e "${BLUE}==========================================${RESET}"
+        echo -e "${GREEN}       SSH-WS ACCOUNT CREATED${RESET}"
+        echo -e "${BLUE}==========================================${RESET}"
+        echo "Host      : ${DOMAIN}"
+        echo "Username  : ${user}"
+        echo "Password  : ${pass}"
+        echo "Port HTTP : 80"
+        echo "Port TLS  : 443"
+        echo "WS Path   : / (and /sshws)"
+        echo "Expires   : ${exp_date}"
+        echo "------------------------------------------"
+        echo "Payload   :"
+        echo "${saved_payload}"
+        echo "------------------------------------------"
+        echo "SSH-WS (HTTP 80) :"
+        echo "${DOMAIN}:80@${user}:${pass}"
+        echo "SSH-WS (TLS 443) :"
+        echo "${DOMAIN}:443@${user}:${pass}"
+        echo -e "${BLUE}==========================================${RESET}"
         pause
         ;;
       2)
@@ -150,10 +174,57 @@ ssh_menu() {
         ;;
       4)
         echo "=== SSH-WS Connection Info ==="
-        echo "Host     : ${DOMAIN}"
-        echo "Port TLS : 443 | Port HTTP: 80"
-        echo "WS Path  : / (and /sshws)"
-        echo "Local    : 127.0.0.1:10003 -> 127.0.0.1:22"
+        echo "Host      : ${DOMAIN}"
+        echo "Port HTTP : 80 | Port TLS : 443"
+        echo "WS Path   : / (and /sshws)"
+        echo "Local     : 127.0.0.1:10003 -> 127.0.0.1:22"
+        echo ""
+        echo "Saved Payload:"
+        get_saved_payload
+        pause
+        ;;
+      5)
+        echo "=== Payload Generator & Saver ==="
+        echo "Current saved payload:"
+        get_saved_payload
+        echo ""
+        echo "1) Standard WebSocket Payload"
+        echo "2) Split / Front-Inject Payload"
+        echo "3) Paste Custom Payload"
+        echo "0) Cancel"
+        read -r -p "Choose: " p_opt
+        case "$p_opt" in
+          1)
+            echo "GET / HTTP/1.1[crlf]Host: ${DOMAIN}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]" > "$PAYLOAD_FILE"
+            echo "Saved standard payload."
+            ;;
+          2)
+            echo "GET / HTTP/1.1[crlf]Host: ${DOMAIN}[crlf][crlf]PATCH / HTTP/1.1[crlf]Host: ${DOMAIN}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]" > "$PAYLOAD_FILE"
+            echo "Saved split payload."
+            ;;
+          3)
+            read -r -p "Paste your payload on one line: " custom_p
+            if [[ -n "$custom_p" ]]; then
+              echo "$custom_p" > "$PAYLOAD_FILE"
+              echo "Saved custom payload."
+            fi
+            ;;
+          *) echo "Cancelled." ;;
+        esac
+        pause
+        ;;
+      6)
+        echo "Paste your new SSH banner (single line or HTML), then press Enter:"
+        read -r new_banner
+        if [[ -n "$new_banner" ]]; then
+          echo "$new_banner" > /etc/ssh/banner.txt
+          chmod 0644 /etc/ssh/banner.txt
+          grep -q '^Banner /etc/ssh/banner.txt' /etc/ssh/sshd_config.d/99-sshws.conf 2>/dev/null || echo 'Banner /etc/ssh/banner.txt' >> /etc/ssh/sshd_config.d/99-sshws.conf
+          sshd -t && (systemctl restart ssh 2>/dev/null || systemctl restart sshd)
+          echo "SSH banner updated and ssh restarted."
+        else
+          echo "Cancelled (empty banner)."
+        fi
         pause
         ;;
       0) return ;;
@@ -161,7 +232,6 @@ ssh_menu() {
     esac
   done
 }
-
 xray_add_client() {
   local tag="$1" user="$2" secret="$3"
   python3 - "$XRAY_CONFIG" "$tag" "$user" "$secret" <<'PY'

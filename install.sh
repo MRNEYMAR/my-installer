@@ -91,10 +91,16 @@ configure_ssh() {
   echo "${LOG_PREFIX}: Configuring SSH for SSH-WS accounts..."
   grep -qxF '/bin/false' /etc/shells || echo '/bin/false' >> /etc/shells
 
+    if [[ -f "${SRC_DIR}/banner.txt" ]]; then
+    cp -f "${SRC_DIR}/banner.txt" /etc/ssh/banner.txt
+    chmod 0644 /etc/ssh/banner.txt
+  fi
+
   cat >/etc/ssh/sshd_config.d/99-sshws.conf <<'EOF'
 PasswordAuthentication yes
 AllowTcpForwarding yes
 PermitOpen any
+Banner /etc/ssh/banner.txt
 EOF
 
   sshd -t
