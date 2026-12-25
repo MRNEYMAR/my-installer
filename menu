@@ -607,6 +607,108 @@ accounts_manager() {
     esac
   done
 }
+all_users_panel() {
+  while true; do
+    clear 2>/dev/null || true
+    echo -e "${BLUE}==================================================================${RESET}"
+    echo -e "${WHITE}      ALL AVAILABLE USERS (SSH-WS / VLESS / TROJAN)${RESET}"
+    echo -e "${BLUE}==================================================================${RESET}"
+    printf "%-4s %-8s %-16s %-12s %-18s\n" "NO." "PROTO" "USERNAME" "EXPIRY DATE" "DAYS LEFT"
+    echo "------------------------------------------------------------------"
+
+    local -a items=()
+    local num=0
+    local now_s exp_s diff left
+
+    now_s=$(date -u +%s)
+
+    for pair in "SSH-WS:$SSH_DB" "VLESS:$VLESS_DB" "Trojan:$TROJAN_DB"; do
+      local proto="${pair%%:*}"
+      local db="${pair##*:}"
+      [[ -s "$db" ]] || continue
+      while IFS='|' read -r u p e; do
+        [[ -z "$u" ]] && continue
+        num=$((num + 1))
+        exp_s=$(date -u -d "$e" +%s 2>/dev/null || echo 0)
+        if (( exp_s == 0 )); then
+          left="N/A"
+        else
+          diff=$(( (exp_s - now_s) / 86400 ))
+          if (( diff < 0 )); then
+            left="EXPIRED ($((-diff))d ago)"
+          elif (( diff == 0 )); then
+            left="TODAY"
+          else
+            left="${diff} days"
+          fi
+        fi
+        items+=("${proto}|${u}|${db}")
+        printf "%-4s %-8s %-16s %-12s %-18s\n" "$num" "$proto" "$u" "${e:-N/A}" "$left"
+      done < "$db"
+    done
+
+    if (( num == 0 )); then
+      echo "No SSH-WS, VLESS, or Trojan users found yet."
+    fi
+
+    echo -e "${BLUE}==================================================================${RESET}"
+    echo "  [D] Delete an account by number (NO.)"
+    echo "  [0] Back to Main Menu"
+    echo ""
+    read -r -p "Select option: " sub
+
+    case "${sub,,}" in
+      d)
+        if (( num == 0 )); then
+          echo "Nothing to delete."
+          pause
+          continue
+        fi
+        read -r -p "Enter the NO. of the account to delete (1-${num}): " del_no
+        if [[ "$del_no" =~ ^[0-9]+$ ]] && (( del_no >= 1 && del_no <= num )); then
+          local sel="${items[$((del_no - 1))]}"
+          local sel_proto="${sel%%|*}"
+          local rest="${sel#*|}"
+          local sel_user="${rest%%|*}"
+          local sel_db="${rest#*|}"
+
+          read -r -p "Delete ${sel_proto} user '${sel_user}'? Type YES: " confirm
+          if [[ "$confirm" == "YES" ]]; then
+            case "$sel_proto" in
+              SSH-WS)
+                userdel -f "$sel_user" 2>/dev/null || true
+                sed -i "/^${sel_user}|/d" "$sel_db"
+                echo "Deleted SSH-WS user: ${sel_user}"
+                ;;
+              VLESS)
+                xray_del_client "vless-ws" "$sel_user" 2>/dev/null || true
+                sed -i "/^${sel_user}|/d" "$sel_db"
+                echo "Deleted VLESS user: ${sel_user}"
+                ;;
+              Trojan)
+                xray_del_client "trojan-ws" "$sel_user" 2>/dev/null || true
+                sed -i "/^${sel_user}|/d" "$sel_db"
+                echo "Deleted Trojan user: ${sel_user}"
+                ;;
+            esac
+          else
+            echo "Cancelled."
+          fi
+        else
+          echo "Invalid number."
+        fi
+        pause
+        ;;
+      0|"")
+        return
+        ;;
+      *)
+        echo "Invalid choice."
+        pause
+        ;;
+    esac
+  done
+}
 draw_dashboard() {
   clear 2>/dev/null || true
 
@@ -755,8 +857,8 @@ draw_dashboard() {
       "  ${YELLOW}05${RESET}  RENEW SSL CERT              ${YELLOW}11${RESET}  TASK MANAGER"
   row "  06  REBOOT VPS                  12  EXIT" \
       "  ${YELLOW}06${RESET}  REBOOT VPS                  ${RED}12${RESET}  EXIT"
-  row "  [L] MORE ACTIONS" \
-      "  ${YELLOW}[L]${RESET} ${CYAN}MORE ACTIONS${RESET}"
+  row "  13  ALL USERS & DELETE          [L] MORE ACTIONS" \
+      "  ${YELLOW}13${RESET}  ALL USERS & DELETE          ${YELLOW}[L]${RESET} ${CYAN}MORE ACTIONS${RESET}"
   hr_bot
 
   echo -e "  ${YELLOW}Powered by MISTAH NEYMAR${RESET} ${DIM}|${RESET} DB: ${GREEN}${db_state}${RESET} ${DIM}|${RESET} TZ: UTC"
@@ -806,6 +908,7 @@ while true; do
       ;;
     11) command -v htop >/dev/null 2>&1 && htop || top ;;
     12|x|0) echo "Exiting."; exit 0 ;;
+    13) all_users_panel ;;
     l)
       echo "Config file : ${CONFIG_FILE}"
       echo "Xray config : ${XRAY_CONFIG}"
