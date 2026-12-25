@@ -384,8 +384,8 @@ draw_dashboard() {
 
   # Header Banner
   hr_top
-  local hdr_plain="  DEIZZEN STACK  |  VPS CONSOLE                        ONLINE  "
-  local hdr_color="  ${WHITE}DEIZZEN STACK${RESET}  ${DIM}|${RESET}  ${CYAN}VPS CONSOLE${RESET}                        ${GREEN}● ONLINE${RESET} "
+  local hdr_plain="  Mistah Neymar The G.O.A.T  |  VPS CONSOLE          ● ONLINE "
+  local hdr_color="  ${WHITE}Mistah Neymar The G.O.A.T${RESET}  ${DIM}|${RESET}  ${CYAN}VPS CONSOLE${RESET}          ${GREEN}● ONLINE${RESET} "
   row "$hdr_plain" "$hdr_color"
   hr_bot
 
@@ -477,7 +477,7 @@ draw_dashboard() {
       "  ${YELLOW}[L]${RESET} ${CYAN}MORE ACTIONS${RESET}"
   hr_bot
 
-  echo -e "  ${YELLOW}Powered by DEIZZEN${RESET} ${DIM}|${RESET} DB: ${GREEN}${db_state}${RESET} ${DIM}|${RESET} TZ: UTC"
+  echo -e "  ${YELLOW}Powered by MISTAH NEYMAR${RESET} ${DIM}|${RESET} DB: ${GREEN}${db_state}${RESET} ${DIM}|${RESET} TZ: UTC"
   echo ""
 }
 
