@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 MRNEYMAR.
-# Inner application installer invoked by full-install.sh.
+# Final inner application installer invoked by full-install.sh.
 set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
@@ -87,6 +87,20 @@ run_preflight() {
   echo "${LOG_PREFIX}: preflight checks passed for ${DOMAIN}."
 }
 
+configure_ssh() {
+  echo "${LOG_PREFIX}: Configuring SSH for SSH-WS accounts..."
+  grep -qxF '/bin/false' /etc/shells || echo '/bin/false' >> /etc/shells
+
+  cat >/etc/ssh/sshd_config.d/99-sshws.conf <<'EOF'
+PasswordAuthentication yes
+AllowTcpForwarding yes
+PermitOpen any
+EOF
+
+  sshd -t
+  systemctl restart ssh 2>/dev/null || systemctl restart sshd
+}
+
 install_xray() {
   if ! command -v xray >/dev/null 2>&1; then
     echo "${LOG_PREFIX}: Installing Xray-core..."
@@ -162,20 +176,78 @@ EOF
 }
 
 install_sshws() {
-  echo "${LOG_PREFIX}: Installing SSH-WS bridge..."
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y python3-websockify
+  echo "${LOG_PREFIX}: Installing SSH-WS HTTP-101 proxy..."
+  cat >/usr/local/bin/sshws-proxy.py <<'EOF'
+#!/usr/bin/env python3
+import asyncio
+
+LISTEN_HOST = "127.0.0.1"
+LISTEN_PORT = 10003
+TARGET_HOST = "127.0.0.1"
+TARGET_PORT = 22
+
+RESPONSE_101 = (
+    b"HTTP/1.1 101 Switching Protocols\r\n"
+    b"Upgrade: websocket\r\n"
+    b"Connection: Upgrade\r\n"
+    b"\r\n"
+)
+
+async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    try:
+        while True:
+            data = await reader.read(65536)
+            if not data:
+                break
+            writer.write(data)
+            await writer.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+
+async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter):
+    try:
+        await asyncio.wait_for(client_reader.read(8192), timeout=10)
+        client_writer.write(RESPONSE_101)
+        await client_writer.drain()
+
+        ssh_reader, ssh_writer = await asyncio.open_connection(TARGET_HOST, TARGET_PORT)
+        await asyncio.gather(
+            pipe(client_reader, ssh_writer),
+            pipe(ssh_reader, client_writer),
+        )
+    except Exception:
+        try:
+            client_writer.close()
+            await client_writer.wait_closed()
+        except Exception:
+            pass
+
+async def main():
+    server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
+    async with server:
+        await server.serve_forever()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+EOF
+  chmod 0755 /usr/local/bin/sshws-proxy.py
 
   cat >/etc/systemd/system/sshws.service <<'EOF'
 [Unit]
-Description=SSH WebSocket Bridge (127.0.0.1:10003 -> 127.0.0.1:22)
+Description=SSH-WS HTTP 101 Proxy (127.0.0.1:10003 -> 127.0.0.1:22)
 After=network.target ssh.service sshd.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/websockify 127.0.0.1:10003 127.0.0.1:22
+ExecStart=/usr/bin/python3 /usr/local/bin/sshws-proxy.py
 Restart=always
-RestartSec=3
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
@@ -199,17 +271,15 @@ server {
     listen [::]:80;
     server_name ${DOMAIN};
 
-    location /sshws {
+    location / {
         proxy_redirect off;
         proxy_pass http://127.0.0.1:10003;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host \$host;
-    }
-
-    location / {
-        return 301 https://\$host\$request_uri;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
     }
 }
 
@@ -245,18 +315,15 @@ server {
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
     }
 
-    location /sshws {
+    location / {
         proxy_redirect off;
         proxy_pass http://127.0.0.1:10003;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host \$host;
-    }
-
-    location / {
-        default_type text/plain;
-        return 200 "VPS Online - ${DOMAIN}\n";
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
     }
 }
 EOF
@@ -272,11 +339,13 @@ install_application() {
   install -d -m 0755 "$APP_DIR"
   cp -a "${SRC_DIR}/." "$APP_DIR/"
 
+  configure_ssh
   install_xray
   install_sshws
   install_nginx
 
   install -d -m 0750 "/etc/${APP_NAME}"
+  touch "/etc/${APP_NAME}/ssh-users.db" "/etc/${APP_NAME}/vless-users.db" "/etc/${APP_NAME}/trojan-users.db"
   cat >"/etc/${APP_NAME}/config.env" <<EOF
 DOMAIN=${DOMAIN}
 TLS_CERT_FILE=${CERT_FILE}
