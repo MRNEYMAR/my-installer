@@ -425,6 +425,23 @@ PYEOF
 xray run -test -config /usr/local/etc/xray/config.json && systemctl restart xray
 nginx -t && systemctl reload nginx
 # --- End VMess WS ---
+
+# --- Decouple SSH-WS (port 80) from Nginx (port 8080) for custom CONNECT payloads ---
+sed -i 's/listen 80;/listen 8080;/g; s/listen \[::\]:80;/listen [::]:8080;/g' /etc/nginx/sites-available/myapp.conf
+nginx -t && systemctl reload nginx
+
+if [ -f /usr/local/bin/sshws-proxy.py ]; then
+    sed -i 's/LISTEN_PORT = .*/LISTEN_PORT = 80/' /usr/local/bin/sshws-proxy.py
+    sed -i 's/LISTEN_HOST = .*/LISTEN_HOST = "0.0.0.0"/' /usr/local/bin/sshws-proxy.py
+    sed -i 's/TARGET_HOST = .*/TARGET_HOST = "127.0.0.1"/' /usr/local/bin/sshws-proxy.py
+    systemctl daemon-reload
+    systemctl restart sshws
+fi
+
+if [ -f /usr/local/bin/menu ]; then
+    sed -i 's/10003/80/g' /usr/local/bin/menu
+fi
+# --- End SSH-WS Port 80 Fix ---
 echo "${LOG_PREFIX}: full installation complete for ${DOMAIN}."
     echo "Type 'menu' to open the VPS management menu."
     ;;
