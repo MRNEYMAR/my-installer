@@ -3,8 +3,15 @@ set -Eeuo pipefail
 
 APP_VERSION="1.0.0-alpha.6"
 CONFIG_FILE="/etc/myapp/config.env"
-[[ -r "$CONFIG_FILE" ]] && source "$CONFIG_FILE"
+XRAY_CONFIG="/usr/local/etc/xray/config.json"
+SSH_DB="/etc/myapp/ssh-users.db"
+VLESS_DB="/etc/myapp/vless-users.db"
+TROJAN_DB="/etc/myapp/trojan-users.db"
 
+mkdir -p /etc/myapp
+touch "$SSH_DB" "$VLESS_DB" "$TROJAN_DB"
+
+[[ -r "$CONFIG_FILE" ]] && source "$CONFIG_FILE"
 DOMAIN="${DOMAIN:-unconfigured}"
 TLS_CERT_FILE="${TLS_CERT_FILE:-/etc/letsencrypt/live/${DOMAIN}/fullchain.pem}"
 TLS_KEY_FILE="${TLS_KEY_FILE:-/etc/letsencrypt/live/${DOMAIN}/privkey.pem}"
@@ -48,21 +55,11 @@ box_kv() {
 }
 
 service_state() {
-  local svc="$1"
-  if systemctl is-active --quiet "$svc" 2>/dev/null; then
-    echo "ON"
-  else
-    echo "OFF"
-  fi
+  systemctl is-active --quiet "$1" 2>/dev/null && echo "ON" || echo "OFF"
 }
 
 port_state() {
-  local port="$1"
-  if ss -H -tln "( sport = :${port} )" 2>/dev/null | grep -q .; then
-    echo "LISTENING"
-  else
-    echo "OFF"
-  fi
+  ss -H -tln "( sport = :${1} )" 2>/dev/null | grep -q . && echo "LISTENING" || echo "OFF"
 }
 
 human_bytes() {
@@ -90,20 +87,311 @@ get_iface_bytes() {
 
 get_vnstat_usage() {
   local period="$1"
+  local val=""
   if command -v vnstat >/dev/null 2>&1; then
     local out
     out=$(vnstat --oneline 2>/dev/null || true)
     if [[ -n "$out" ]]; then
       if [[ "$period" == "today" ]]; then
-        echo "$out" | awk -F';' '{print $6}'
-        return
+        val=$(echo "$out" | awk -F';' '{print $6}')
       else
-        echo "$out" | awk -F';' '{print $11}'
-        return
+        val=$(echo "$out" | awk -F';' '{print $11}')
       fi
     fi
   fi
-  get_iface_bytes
+  if [[ -n "$val" && "$val" != "0" ]]; then
+    echo "$val"
+  else
+    get_iface_bytes
+  fi
+}
+
+pause() {
+  echo ""
+  read -r -p "Press Enter to continue..." _
+}
+
+count_lines() {
+  [[ -f "$1" ]] && grep -cve '^[[:space:]]*$' "$1" 2>/dev/null || echo 0
+}
+
+valid_user() {
+  [[ "$1" =~ ^[a-zA-Z0-9_-]{3,32}$ ]]
+}
+
+# --- SSH-WS Management ---
+ssh_menu() {
+  while true; do
+    clear 2>/dev/null || true
+    echo "=========================================="
+    echo "         SSH-WS Account Manager"
+    echo "=========================================="
+    echo "1) Create SSH-WS User"
+    echo "2) List SSH-WS Users"
+    echo "3) Delete SSH-WS User"
+    echo "4) Show Connection Info"
+    echo "0) Back"
+    echo "------------------------------------------"
+    read -r -p "Select option: " opt
+    echo ""
+    case "$opt" in
+      1)
+        read -r -p "Username (a-z, 0-9, _): " user
+        valid_user "$user" || { echo "Invalid username."; pause; continue; }
+        if id "$user" >/dev/null 2>&1; then
+          echo "User '$user' already exists."
+          pause; continue
+        fi
+        read -r -p "Password: " pass
+        [[ -n "$pass" ]] || { echo "Password cannot be empty."; pause; continue; }
+        read -r -p "Expiry in days (e.g. 30): " days
+        [[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 )) || { echo "Enter a valid number of days."; pause; continue; }
+        exp_date=$(date -d "+${days} days" +%Y-%m-%d)
+        useradd -e "$exp_date" -s /bin/false -M "$user"
+        echo "${user}:${pass}" | chpasswd
+        echo "${user}|${pass}|${exp_date}" >> "$SSH_DB"
+        echo ""
+        echo "=== SSH-WS Account Created ==="
+        echo "Host     : ${DOMAIN}"
+        echo "Username : ${user}"
+        echo "Password : ${pass}"
+        echo "Port TLS : 443"
+        echo "Port HTTP: 80"
+        echo "WS Path  : /sshws"
+        echo "Expires  : ${exp_date}"
+        pause
+        ;;
+      2)
+        echo "=== SSH-WS Users ==="
+        if [[ ! -s "$SSH_DB" ]]; then
+          echo "No SSH-WS users created yet."
+        else
+          printf "%-18s %-18s %-12s\n" "USERNAME" "PASSWORD" "EXPIRES"
+          awk -F'|' '{printf "%-18s %-18s %-12s\n", $1, $2, $3}' "$SSH_DB"
+        fi
+        pause
+        ;;
+      3)
+        read -r -p "Username to delete: " user
+        if id "$user" >/dev/null 2>&1; then
+          userdel -f "$user" 2>/dev/null || true
+          sed -i "/^${user}|/d" "$SSH_DB"
+          echo "Deleted SSH-WS user: ${user}"
+        else
+          echo "User '${user}' not found."
+        fi
+        pause
+        ;;
+      4)
+        echo "=== SSH-WS Connection Info ==="
+        echo "Status   : $(service_state sshws)"
+        echo "Host     : ${DOMAIN}"
+        echo "WS Path  : /sshws"
+        echo "Port TLS : 443"
+        echo "Port HTTP: 80"
+        echo "Local    : 127.0.0.1:10003 -> 127.0.0.1:22"
+        pause
+        ;;
+      0) return ;;
+      *) echo "Invalid option."; pause ;;
+    esac
+  done
+}
+
+# --- Xray JSON Helpers (Python 3) ---
+xray_add_client() {
+  local tag="$1" user="$2" secret="$3"
+  python3 - "$XRAY_CONFIG" "$tag" "$user" "$secret" <<'PY'
+import json, sys
+cfg_path, tag, user, secret = sys.argv[1:5]
+with open(cfg_path, "r") as f:
+    data = json.load(f)
+for ib in data.get("inbounds", []):
+    if ib.get("tag") == tag:
+        clients = ib.setdefault("settings", {}).setdefault("clients", [])
+        if any(c.get("email") == user for c in clients):
+            raise SystemExit(f"User '{user}' already exists in {tag}.")
+        if tag == "vless-ws":
+            clients.append({"id": secret, "level": 0, "email": user})
+        else:
+            clients.append({"password": secret, "email": user})
+        break
+else:
+    raise SystemExit(f"Inbound tag '{tag}' not found in {cfg_path}.")
+with open(cfg_path, "w") as f:
+    json.dump(data, f, indent=2)
+PY
+  systemctl restart xray
+}
+
+xray_del_client() {
+  local tag="$1" user="$2"
+  python3 - "$XRAY_CONFIG" "$tag" "$user" <<'PY'
+import json, sys
+cfg_path, tag, user = sys.argv[1:4]
+with open(cfg_path, "r") as f:
+    data = json.load(f)
+removed = False
+for ib in data.get("inbounds", []):
+    if ib.get("tag") == tag:
+        clients = ib.get("settings", {}).get("clients", [])
+        new_clients = [c for c in clients if c.get("email") != user]
+        removed = len(new_clients) < len(clients)
+        ib["settings"]["clients"] = new_clients
+        break
+if not removed:
+    raise SystemExit(f"User '{user}' not found in {tag}.")
+with open(cfg_path, "w") as f:
+    json.dump(data, f, indent=2)
+PY
+  systemctl restart xray
+}
+
+# --- VLESS Management ---
+vless_menu() {
+  while true; do
+    clear 2>/dev/null || true
+    echo "=========================================="
+    echo "          VLESS WS Account Manager"
+    echo "=========================================="
+    echo "1) Create VLESS User"
+    echo "2) List VLESS Users"
+    echo "3) Delete VLESS User"
+    echo "4) Show Default VLESS Link"
+    echo "0) Back"
+    echo "------------------------------------------"
+    read -r -p "Select option: " opt
+    echo ""
+    case "$opt" in
+      1)
+        read -r -p "Username (a-z, 0-9, _): " user
+        valid_user "$user" || { echo "Invalid username."; pause; continue; }
+        read -r -p "Expiry in days (e.g. 30): " days
+        [[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 )) || { echo "Enter a valid number of days."; pause; continue; }
+        uuid=$(cat /proc/sys/kernel/random/uuid)
+        exp_date=$(date -d "+${days} days" +%Y-%m-%d)
+        if xray_add_client "vless-ws" "$user" "$uuid"; then
+          echo "${user}|${uuid}|${exp_date}" >> "$VLESS_DB"
+          echo ""
+          echo "=== VLESS Account Created ==="
+          echo "User     : ${user}"
+          echo "UUID     : ${uuid}"
+          echo "Host     : ${DOMAIN}"
+          echo "Port TLS : 443"
+          echo "Path     : /vless"
+          echo "Expires  : ${exp_date}"
+          echo ""
+          echo "vless://${uuid}@${DOMAIN}:443?encryption=none&security=tls&type=ws&host=${DOMAIN}&path=%2Fvless#${user}-${DOMAIN}"
+        fi
+        pause
+        ;;
+      2)
+        echo "=== VLESS Users ==="
+        if [[ ! -s "$VLESS_DB" ]]; then
+          echo "No custom VLESS users created yet."
+        else
+          printf "%-15s %-38s %-12s\n" "USER" "UUID" "EXPIRES"
+          awk -F'|' '{printf "%-15s %-38s %-12s\n", $1, $2, $3}' "$VLESS_DB"
+        fi
+        pause
+        ;;
+      3)
+        read -r -p "Username to delete: " user
+        if xray_del_client "vless-ws" "$user"; then
+          sed -i "/^${user}|/d" "$VLESS_DB"
+          echo "Deleted VLESS user: ${user}"
+        fi
+        pause
+        ;;
+      4)
+        echo "=== Default VLESS WS TLS Info ==="
+        echo "Status   : $(port_state 10001)"
+        echo "Host     : ${DOMAIN}"
+        echo "Port     : 443 (TLS)"
+        echo "UUID     : ${VLESS_UUID:-not set}"
+        echo "Path     : /vless"
+        echo ""
+        echo "vless://${VLESS_UUID:-UUID}@${DOMAIN}:443?encryption=none&security=tls&type=ws&host=${DOMAIN}&path=%2Fvless#VLESS-${DOMAIN}"
+        pause
+        ;;
+      0) return ;;
+      *) echo "Invalid option."; pause ;;
+    esac
+  done
+}
+
+# --- Trojan Management ---
+trojan_menu() {
+  while true; do
+    clear 2>/dev/null || true
+    echo "=========================================="
+    echo "         Trojan WS Account Manager"
+    echo "=========================================="
+    echo "1) Create Trojan User"
+    echo "2) List Trojan Users"
+    echo "3) Delete Trojan User"
+    echo "4) Show Default Trojan Link"
+    echo "0) Back"
+    echo "------------------------------------------"
+    read -r -p "Select option: " opt
+    echo ""
+    case "$opt" in
+      1)
+        read -r -p "Username (a-z, 0-9, _): " user
+        valid_user "$user" || { echo "Invalid username."; pause; continue; }
+        read -r -p "Password (leave blank to auto-generate): " pass
+        [[ -z "$pass" ]] && pass=$(openssl rand -hex 10)
+        read -r -p "Expiry in days (e.g. 30): " days
+        [[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 )) || { echo "Enter a valid number of days."; pause; continue; }
+        exp_date=$(date -d "+${days} days" +%Y-%m-%d)
+        if xray_add_client "trojan-ws" "$user" "$pass"; then
+          echo "${user}|${pass}|${exp_date}" >> "$TROJAN_DB"
+          echo ""
+          echo "=== Trojan Account Created ==="
+          echo "User     : ${user}"
+          echo "Password : ${pass}"
+          echo "Host     : ${DOMAIN}"
+          echo "Port TLS : 443"
+          echo "Path     : /trojan"
+          echo "Expires  : ${exp_date}"
+          echo ""
+          echo "trojan://${pass}@${DOMAIN}:443?security=tls&type=ws&host=${DOMAIN}&path=%2Ftrojan#${user}-${DOMAIN}"
+        fi
+        pause
+        ;;
+      2)
+        echo "=== Trojan Users ==="
+        if [[ ! -s "$TROJAN_DB" ]]; then
+          echo "No custom Trojan users created yet."
+        else
+          printf "%-15s %-24s %-12s\n" "USER" "PASSWORD" "EXPIRES"
+          awk -F'|' '{printf "%-15s %-24s %-12s\n", $1, $2, $3}' "$TROJAN_DB"
+        fi
+        pause
+        ;;
+      3)
+        read -r -p "Username to delete: " user
+        if xray_del_client "trojan-ws" "$user"; then
+          sed -i "/^${user}|/d" "$TROJAN_DB"
+          echo "Deleted Trojan user: ${user}"
+        fi
+        pause
+        ;;
+      4)
+        echo "=== Default Trojan WS TLS Info ==="
+        echo "Status   : $(port_state 10002)"
+        echo "Host     : ${DOMAIN}"
+        echo "Port     : 443 (TLS)"
+        echo "Password : ${TROJAN_PASSWORD:-not set}"
+        echo "Path     : /trojan"
+        echo ""
+        echo "trojan://${TROJAN_PASSWORD:-PASS}@${DOMAIN}:443?security=tls&type=ws&host=${DOMAIN}&path=%2Ftrojan#TROJAN-${DOMAIN}"
+        pause
+        ;;
+      0) return ;;
+      *) echo "Invalid option."; pause ;;
+    esac
+  done
 }
 
 draw_dashboard() {
@@ -112,6 +400,7 @@ draw_dashboard() {
   local os_name kernel cpu_name cpu_cores cpu_mhz load_avg cpu_usage
   local ram_used ram_total ram_pct uptime_str ip_vps storage_str
   local data_today data_month ssh_users
+  local c_ssh c_vless c_trojan
 
   os_name=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d'"' -f2 || echo "Linux")
   kernel=$(uname -r)
@@ -131,6 +420,10 @@ draw_dashboard() {
   data_today=$(get_vnstat_usage today)
   data_month=$(get_vnstat_usage month)
   ssh_users=$(who 2>/dev/null | awk '{print $1}' | sort -u | wc -l || echo "0")
+
+  c_ssh=$(count_lines "$SSH_DB")
+  c_vless=$(count_lines "$VLESS_DB")
+  c_trojan=$(count_lines "$TROJAN_DB")
 
   local s_ssh s_nginx s_xray s_trojan s_sshws s_vless s_db
   s_ssh=$(service_state ssh)
@@ -165,9 +458,9 @@ draw_dashboard() {
   printf "  VLESS : %s   DATABASE : %s\n" "$s_vless" "$s_db"
   echo ""
   hr_line "┌" "─" "┐"
-  box_row "     [01] SSHWS         [${ssh_users}]"
-  box_row "     [02] VLESS         [$( [[ "$s_vless" == "LISTENING" ]] && echo 1 || echo 0 )]"
-  box_row "     [03] TROJAN        [$( [[ "$s_trojan" == "LISTENING" ]] && echo 1 || echo 0 )]"
+  box_row "     [01] SSHWS         [${c_ssh}]"
+  box_row "     [02] VLESS         [${c_vless}]"
+  box_row "     [03] TROJAN        [${c_trojan}]"
   box_row "     [04] REBOOT"
   box_row "     [05] RESTART"
   box_row "     [06] RENEW CERT"
@@ -186,50 +479,14 @@ draw_dashboard() {
   echo "└─────────────────────────────────────┘"
 }
 
-pause() {
-  echo ""
-  read -r -p "Press Enter to return to menu..." _
-}
-
 while true; do
   draw_dashboard
   read -r -p "Select menu : " choice
   echo ""
   case "${choice,,}" in
-    01|1)
-      echo "=== SSH-WS Connection Info ==="
-      echo "Status   : $(service_state sshws)"
-      echo "Host     : ${DOMAIN}"
-      echo "WS Path  : /sshws"
-      echo "Port TLS : 443"
-      echo "Port HTTP: 80"
-      echo "Local    : 127.0.0.1:10003 -> 127.0.0.1:22"
-      pause
-      ;;
-    02|2)
-      echo "=== VLESS WS TLS Info ==="
-      echo "Status   : $(port_state 10001)"
-      echo "Host     : ${DOMAIN}"
-      echo "Port     : 443 (TLS)"
-      echo "UUID     : ${VLESS_UUID:-not set}"
-      echo "Network  : ws"
-      echo "Path     : /vless"
-      echo ""
-      echo "vless://${VLESS_UUID:-UUID}@${DOMAIN}:443?encryption=none&security=tls&type=ws&host=${DOMAIN}&path=%2Fvless#VLESS-${DOMAIN}"
-      pause
-      ;;
-    03|3)
-      echo "=== Trojan WS TLS Info ==="
-      echo "Status   : $(port_state 10002)"
-      echo "Host     : ${DOMAIN}"
-      echo "Port     : 443 (TLS)"
-      echo "Password : ${TROJAN_PASSWORD:-not set}"
-      echo "Network  : ws"
-      echo "Path     : /trojan"
-      echo ""
-      echo "trojan://${TROJAN_PASSWORD:-PASS}@${DOMAIN}:443?security=tls&type=ws&host=${DOMAIN}&path=%2Ftrojan#TROJAN-${DOMAIN}"
-      pause
-      ;;
+    01|1) ssh_menu ;;
+    02|2) vless_menu ;;
+    03|3) trojan_menu ;;
     04|4)
       read -r -p "Reboot VPS now? Type YES: " confirm
       [[ "$confirm" == "YES" ]] && reboot || echo "Cancelled."
@@ -283,7 +540,7 @@ while true; do
     l)
       echo "More actions:"
       echo "  - Config file : ${CONFIG_FILE}"
-      echo "  - Xray config : /usr/local/etc/xray/config.json"
+      echo "  - Xray config : ${XRAY_CONFIG}"
       echo "  - Nginx conf  : /etc/nginx/sites-available/myapp.conf"
       echo "  - Certbot log : /var/log/letsencrypt/letsencrypt.log"
       pause
