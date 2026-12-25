@@ -6,9 +6,10 @@ XRAY_CONFIG="/usr/local/etc/xray/config.json"
 SSH_DB="/etc/myapp/ssh-users.db"
 VLESS_DB="/etc/myapp/vless-users.db"
 TROJAN_DB="/etc/myapp/trojan-users.db"
+VMESS_DB="/etc/myapp/vmess-users.db"
 
 mkdir -p /etc/myapp
-touch "$SSH_DB" "$VLESS_DB" "$TROJAN_DB"
+touch "$SSH_DB" "$VLESS_DB" "$TROJAN_DB" "$VMESS_DB"
 
 [[ -r "$CONFIG_FILE" ]] && source "$CONFIG_FILE"
 DOMAIN="${DOMAIN:-unconfigured}"
@@ -246,6 +247,8 @@ for ib in data.get("inbounds", []):
             raise SystemExit(f"User '{user}' already exists in {tag}.")
         if tag == "vless-ws":
             clients.append({"id": secret, "level": 0, "email": user})
+        elif tag == "vmess-ws":
+            clients.append({"id": secret, "alterId": 0, "level": 0, "email": user})
         else:
             clients.append({"password": secret, "email": user})
         break
@@ -622,7 +625,7 @@ all_users_panel() {
 
     now_s=$(date -u +%s)
 
-    for pair in "SSH-WS:$SSH_DB" "VLESS:$VLESS_DB" "Trojan:$TROJAN_DB"; do
+    for pair in "SSH-WS:$SSH_DB" "VLESS:$VLESS_DB" "Trojan:$TROJAN_DB" "VMess:$VMESS_DB"; do
       local proto="${pair%%:*}"
       local db="${pair##*:}"
       [[ -s "$db" ]] || continue
@@ -690,6 +693,11 @@ all_users_panel() {
                 sed -i "/^${sel_user}|/d" "$sel_db"
                 echo "Deleted Trojan user: ${sel_user}"
                 ;;
+              VMess)
+                xray_del_client "vmess-ws" "$sel_user" 2>/dev/null || true
+                sed -i "/^${sel_user}|/d" "$sel_db"
+                echo "Deleted VMess user: ${sel_user}"
+                ;;
             esac
           else
             echo "Cancelled."
@@ -706,6 +714,65 @@ all_users_panel() {
         echo "Invalid choice."
         pause
         ;;
+    esac
+  done
+}
+vmess_menu() {
+  while true; do
+    clear 2>/dev/null || true
+    echo -e "${BLUE}==========================================${RESET}"
+    echo -e "${WHITE}          VMess WS Account Manager${RESET}"
+    echo -e "${BLUE}==========================================${RESET}"
+    echo "1) Create VMess User"
+    echo "2) List VMess Users"
+    echo "3) Delete VMess User"
+    echo "0) Back"
+    echo -e "${BLUE}------------------------------------------${RESET}"
+    read -r -p "Select option: " opt
+    echo ""
+    case "$opt" in
+      1)
+        read -r -p "Username (a-z, 0-9, _): " user
+        valid_user "$user" || { echo "Invalid username."; pause; continue; }
+        read -r -p "Expiry in days (e.g. 30): " days
+        [[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 )) || { echo "Enter a valid number of days."; pause; continue; }
+        uuid=$(cat /proc/sys/kernel/random/uuid)
+        exp_date=$(date -d "+${days} days" +%Y-%m-%d)
+        if xray_add_client "vmess-ws" "$user" "$uuid"; then
+          echo "${user}|${uuid}|${exp_date}" >> "$VMESS_DB"
+          vmess_json=$(printf '{"v":"2","ps":"%s-%s","add":"%s","port":"443","id":"%s","aid":"0","scy":"auto","net":"ws","type":"none","host":"%s","path":"/vmess","tls":"tls","sni":"%s","alpn":"http/1.1"}' \
+            "$user" "$DOMAIN" "$DOMAIN" "$uuid" "$DOMAIN" "$DOMAIN")
+          vmess_uri="vmess://$(printf '%s' "$vmess_json" | base64 -w0)"
+          echo ""
+          echo "=== VMess Account Created ==="
+          echo "Host     : ${DOMAIN}"
+          echo "UUID     : ${uuid}"
+          echo "Port     : 443 (TLS) | Path: /vmess | SNI: ${DOMAIN}"
+          echo "Expires  : ${exp_date}"
+          echo "------------------------------------------"
+          echo "$vmess_uri"
+        fi
+        pause
+        ;;
+      2)
+        if [[ ! -s "$VMESS_DB" ]]; then
+          echo "No custom VMess users created yet."
+        else
+          printf "%-15s %-38s %-12s\n" "USER" "UUID" "EXPIRES"
+          awk -F'|' '{printf "%-15s %-38s %-12s\n", $1, $2, $3}' "$VMESS_DB"
+        fi
+        pause
+        ;;
+      3)
+        read -r -p "Username to delete: " user
+        if xray_del_client "vmess-ws" "$user"; then
+          sed -i "/^${user}|/d" "$VMESS_DB"
+          echo "Deleted VMess user: ${user}"
+        fi
+        pause
+        ;;
+      0) return ;;
+      *) echo "Invalid option."; pause ;;
     esac
   done
 }
@@ -857,8 +924,8 @@ draw_dashboard() {
       "  ${YELLOW}05${RESET}  RENEW SSL CERT              ${YELLOW}11${RESET}  TASK MANAGER"
   row "  06  REBOOT VPS                  12  EXIT" \
       "  ${YELLOW}06${RESET}  REBOOT VPS                  ${RED}12${RESET}  EXIT"
-  row "  13  ALL USERS & DELETE          [L] MORE ACTIONS" \
-      "  ${YELLOW}13${RESET}  ALL USERS & DELETE          ${YELLOW}[L]${RESET} ${CYAN}MORE ACTIONS${RESET}"
+  row "  13  ALL USERS & DELETE          14  VMESS MANAGEMENT" \
+      "  ${YELLOW}13${RESET}  ALL USERS & DELETE          ${YELLOW}14${RESET}  VMESS MANAGEMENT"
   hr_bot
 
   echo -e "  ${YELLOW}Powered by MISTAH NEYMAR${RESET} ${DIM}|${RESET} DB: ${GREEN}${db_state}${RESET} ${DIM}|${RESET} TZ: UTC"
@@ -909,7 +976,9 @@ while true; do
     11) command -v htop >/dev/null 2>&1 && htop || top ;;
     12|x|0) echo "Exiting."; exit 0 ;;
     13) all_users_panel ;;
+    14) vmess_menu ;;
     13) all_users_panel ;;
+    14) vmess_menu ;;
     l)
       echo "Config file : ${CONFIG_FILE}"
       echo "Xray config : ${XRAY_CONFIG}"
