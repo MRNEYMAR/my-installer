@@ -281,7 +281,7 @@ vless_menu() {
           echo "Path     : /vless"
           echo "Expires  : ${exp_date}"
           echo ""
-          echo "vless://${uuid}@${DOMAIN}:443?encryption=none&security=tls&type=ws&host=${DOMAIN}&path=%2Fvless#${user}-${DOMAIN}"
+          echo "vless://${uuid}@${DOMAIN}:443?encryption=none&security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Fvless#${user}-${DOMAIN}"
         fi
         pause
         ;;
@@ -311,7 +311,7 @@ vless_menu() {
         echo "UUID     : ${VLESS_UUID:-not set}"
         echo "Path     : /vless"
         echo ""
-        echo "vless://${VLESS_UUID:-UUID}@${DOMAIN}:443?encryption=none&security=tls&type=ws&host=${DOMAIN}&path=%2Fvless#VLESS-${DOMAIN}"
+        echo "vless://${VLESS_UUID:-UUID}@${DOMAIN}:443?encryption=none&security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Fvless#VLESS-${DOMAIN}"
         pause
         ;;
       0) return ;;
@@ -355,7 +355,7 @@ trojan_menu() {
           echo "Path     : /trojan"
           echo "Expires  : ${exp_date}"
           echo ""
-          echo "trojan://${pass}@${DOMAIN}:443?security=tls&type=ws&host=${DOMAIN}&path=%2Ftrojan#${user}-${DOMAIN}"
+          echo "trojan://${pass}@${DOMAIN}:443?security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Ftrojan#${user}-${DOMAIN}"
         fi
         pause
         ;;
@@ -385,7 +385,7 @@ trojan_menu() {
         echo "Password : ${TROJAN_PASSWORD:-not set}"
         echo "Path     : /trojan"
         echo ""
-        echo "trojan://${TROJAN_PASSWORD:-PASS}@${DOMAIN}:443?security=tls&type=ws&host=${DOMAIN}&path=%2Ftrojan#TROJAN-${DOMAIN}"
+        echo "trojan://${TROJAN_PASSWORD:-PASS}@${DOMAIN}:443?security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Ftrojan#TROJAN-${DOMAIN}"
         pause
         ;;
       0) return ;;
