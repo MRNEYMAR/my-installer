@@ -112,7 +112,7 @@ pause() {
 }
 
 count_lines() {
-  [[ -f "$1" ]] && grep -cve '^[[:space:]]*$' "$1" 2>/dev/null || echo 0
+  if [[ -s "$1" ]]; then grep -cve '^[[:space:]]*$' "$1" 2>/dev/null || true; else echo 0; fi
 }
 
 valid_user() {
