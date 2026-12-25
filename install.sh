@@ -87,9 +87,194 @@ run_preflight() {
   echo "${LOG_PREFIX}: preflight checks passed for ${DOMAIN}."
 }
 
+install_xray() {
+  if ! command -v xray >/dev/null 2>&1; then
+    echo "${LOG_PREFIX}: Installing Xray-core..."
+    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+  fi
+
+  local vless_uuid trojan_pass
+  if [[ -r "/etc/${APP_NAME}/config.env" ]]; then
+    # shellcheck disable=SC1090
+    source "/etc/${APP_NAME}/config.env"
+  fi
+  vless_uuid="${VLESS_UUID:-$(cat /proc/sys/kernel/random/uuid)}"
+  trojan_pass="${TROJAN_PASSWORD:-$(openssl rand -hex 12)}"
+
+  install -d -m 0750 /usr/local/etc/xray
+  cat >/usr/local/etc/xray/config.json <<EOF
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "vless-ws",
+      "listen": "127.0.0.1",
+      "port": 10001,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          { "id": "${vless_uuid}", "level": 0 }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/vless"
+        }
+      }
+    },
+    {
+      "tag": "trojan-ws",
+      "listen": "127.0.0.1",
+      "port": 10002,
+      "protocol": "trojan",
+      "settings": {
+        "clients": [
+          { "password": "${trojan_pass}" }
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": {
+          "path": "/trojan"
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "protocol": "freedom",
+      "tag": "direct"
+    }
+  ]
+}
+EOF
+  chmod 0644 /usr/local/etc/xray/config.json
+
+  VLESS_UUID="$vless_uuid"
+  TROJAN_PASSWORD="$trojan_pass"
+
+  systemctl enable --now xray
+  systemctl restart xray
+}
+
+install_sshws() {
+  echo "${LOG_PREFIX}: Installing SSH-WS bridge..."
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y python3-websockify
+
+  cat >/etc/systemd/system/sshws.service <<'EOF'
+[Unit]
+Description=SSH WebSocket Bridge (127.0.0.1:10003 -> 127.0.0.1:22)
+After=network.target ssh.service sshd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/websockify 127.0.0.1:10003 127.0.0.1:22
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  systemctl daemon-reload
+  systemctl enable --now sshws.service
+  systemctl restart sshws.service
+}
+
+install_nginx() {
+  echo "${LOG_PREFIX}: Installing and configuring Nginx..."
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y nginx vnstat
+
+  rm -f /etc/nginx/sites-enabled/default
+
+  cat >/etc/nginx/sites-available/myapp.conf <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN};
+
+    location /sshws {
+        proxy_redirect off;
+        proxy_pass http://127.0.0.1:10003;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name ${DOMAIN};
+
+    ssl_certificate ${CERT_FILE};
+    ssl_certificate_key ${KEY_FILE};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+
+    location /vless {
+        proxy_redirect off;
+        proxy_pass http://127.0.0.1:10001;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+
+    location /trojan {
+        proxy_redirect off;
+        proxy_pass http://127.0.0.1:10002;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+
+    location /sshws {
+        proxy_redirect off;
+        proxy_pass http://127.0.0.1:10003;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+    }
+
+    location / {
+        default_type text/plain;
+        return 200 "VPS Online - ${DOMAIN}\n";
+    }
+}
+EOF
+
+  ln -sf /etc/nginx/sites-available/myapp.conf /etc/nginx/sites-enabled/myapp.conf
+  nginx -t
+  systemctl enable --now nginx
+  systemctl reload nginx || systemctl restart nginx
+  systemctl enable --now vnstat || true
+}
+
 install_application() {
   install -d -m 0755 "$APP_DIR"
   cp -a "${SRC_DIR}/." "$APP_DIR/"
+
+  install_xray
+  install_sshws
+  install_nginx
 
   install -d -m 0750 "/etc/${APP_NAME}"
   cat >"/etc/${APP_NAME}/config.env" <<EOF
@@ -97,10 +282,11 @@ DOMAIN=${DOMAIN}
 TLS_CERT_FILE=${CERT_FILE}
 TLS_KEY_FILE=${KEY_FILE}
 CERTBOT_STANDALONE=${CERTBOT_STANDALONE}
+VLESS_UUID=${VLESS_UUID}
+TROJAN_PASSWORD=${TROJAN_PASSWORD}
 EOF
   chmod 0640 "/etc/${APP_NAME}/config.env"
 
-  # Install the interactive 'menu' CLI
   [[ -f "${SRC_DIR}/menu" ]] || fail "menu script not found in archive."
   install -m 0755 "${SRC_DIR}/menu" /usr/local/bin/menu
 }

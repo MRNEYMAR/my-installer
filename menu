@@ -9,7 +9,6 @@ DOMAIN="${DOMAIN:-unconfigured}"
 TLS_CERT_FILE="${TLS_CERT_FILE:-/etc/letsencrypt/live/${DOMAIN}/fullchain.pem}"
 TLS_KEY_FILE="${TLS_KEY_FILE:-/etc/letsencrypt/live/${DOMAIN}/privkey.pem}"
 
-# Box width (inner chars between │ and │)
 BOX_W=58
 
 hr_line() {
@@ -36,7 +35,6 @@ box_center() {
 box_kv() {
   local label="$1" value="$2"
   local max_val=$((BOX_W - 20))
-  # Wrap cleanly if value is longer than one line
   if (( ${#value} <= max_val )); then
     printf "│ %-15s : %-*s │\n" "$label" "$max_val" "$value"
   else
@@ -139,9 +137,9 @@ draw_dashboard() {
   [[ "$s_ssh" == "OFF" ]] && s_ssh=$(service_state sshd)
   s_nginx=$(service_state nginx)
   s_xray=$(service_state xray)
-  s_trojan=$(port_state 443)
-  s_sshws=$(port_state 80)
-  s_vless=$(service_state vless)
+  s_trojan=$(port_state 10002)
+  s_sshws=$(service_state sshws)
+  s_vless=$(port_state 10001)
   [[ -r "$CONFIG_FILE" ]] && s_db="OK" || s_db="MISSING"
 
   hr_line "┌" "─" "┐"
@@ -167,9 +165,9 @@ draw_dashboard() {
   printf "  VLESS : %s   DATABASE : %s\n" "$s_vless" "$s_db"
   echo ""
   hr_line "┌" "─" "┐"
-  box_row "     [01] SSHWS         [0]"
-  box_row "     [02] VLESS         [0]"
-  box_row "     [03] TROJAN        [0]"
+  box_row "     [01] SSHWS         [${ssh_users}]"
+  box_row "     [02] VLESS         [$( [[ "$s_vless" == "LISTENING" ]] && echo 1 || echo 0 )]"
+  box_row "     [03] TROJAN        [$( [[ "$s_trojan" == "LISTENING" ]] && echo 1 || echo 0 )]"
   box_row "     [04] REBOOT"
   box_row "     [05] RESTART"
   box_row "     [06] RENEW CERT"
@@ -199,15 +197,37 @@ while true; do
   echo ""
   case "${choice,,}" in
     01|1)
-      echo "SSHWS module is not installed yet."
+      echo "=== SSH-WS Connection Info ==="
+      echo "Status   : $(service_state sshws)"
+      echo "Host     : ${DOMAIN}"
+      echo "WS Path  : /sshws"
+      echo "Port TLS : 443"
+      echo "Port HTTP: 80"
+      echo "Local    : 127.0.0.1:10003 -> 127.0.0.1:22"
       pause
       ;;
     02|2)
-      echo "VLESS module is not installed yet."
+      echo "=== VLESS WS TLS Info ==="
+      echo "Status   : $(port_state 10001)"
+      echo "Host     : ${DOMAIN}"
+      echo "Port     : 443 (TLS)"
+      echo "UUID     : ${VLESS_UUID:-not set}"
+      echo "Network  : ws"
+      echo "Path     : /vless"
+      echo ""
+      echo "vless://${VLESS_UUID:-UUID}@${DOMAIN}:443?encryption=none&security=tls&type=ws&host=${DOMAIN}&path=%2Fvless#VLESS-${DOMAIN}"
       pause
       ;;
     03|3)
-      echo "TROJAN module is not installed yet."
+      echo "=== Trojan WS TLS Info ==="
+      echo "Status   : $(port_state 10002)"
+      echo "Host     : ${DOMAIN}"
+      echo "Port     : 443 (TLS)"
+      echo "Password : ${TROJAN_PASSWORD:-not set}"
+      echo "Network  : ws"
+      echo "Path     : /trojan"
+      echo ""
+      echo "trojan://${TROJAN_PASSWORD:-PASS}@${DOMAIN}:443?security=tls&type=ws&host=${DOMAIN}&path=%2Ftrojan#TROJAN-${DOMAIN}"
       pause
       ;;
     04|4)
@@ -216,9 +236,9 @@ while true; do
       pause
       ;;
     05|5)
-      echo "Restarting available services..."
-      for svc in nginx xray certbot.timer; do
-        systemctl list-unit-files "${svc}" >/dev/null 2>&1 && systemctl restart "$svc" 2>/dev/null && echo "Restarted: $svc" || true
+      echo "Restarting all services..."
+      for svc in nginx xray sshws certbot.timer; do
+        systemctl restart "$svc" 2>/dev/null && echo "Restarted: $svc" || echo "Skipped: $svc"
       done
       pause
       ;;
@@ -229,13 +249,9 @@ while true; do
     07|7)
       echo "Domain : ${DOMAIN}"
       echo "Cert   : ${TLS_CERT_FILE}"
-      if [[ -r "$TLS_CERT_FILE" ]]; then
-        openssl x509 -in "$TLS_CERT_FILE" -noout -subject -dates
-      else
-        echo "Certificate file not found."
-      fi
+      [[ -r "$TLS_CERT_FILE" ]] && openssl x509 -in "$TLS_CERT_FILE" -noout -subject -dates || echo "Cert missing."
       echo ""
-      ss -tlnp '( sport = :80 or sport = :443 )' || true
+      ss -tlnp '( sport = :80 or sport = :443 or sport = :10001 or sport = :10002 or sport = :10003 )' || true
       pause
       ;;
     08|8)
@@ -246,21 +262,17 @@ while true; do
       if command -v vnstat >/dev/null 2>&1; then
         vnstat
       else
-        echo "vnstat not installed; showing interface total: $(get_iface_bytes)"
+        echo "vnstat not installed; interface total: $(get_iface_bytes)"
       fi
       pause
       ;;
     10)
-      if command -v htop >/dev/null 2>&1; then
-        htop
-      else
-        top
-      fi
+      if command -v htop >/dev/null 2>&1; then htop; else top; fi
       ;;
     11)
       mkdir -p /root/backups
       backup_file="/root/backups/myapp-backup-$(date +%F-%H%M%S).tar.gz"
-      tar -czf "$backup_file" /etc/myapp 2>/dev/null || true
+      tar -czf "$backup_file" /etc/myapp /usr/local/etc/xray /etc/nginx/sites-available/myapp.conf 2>/dev/null || true
       echo "Backup created: ${backup_file}"
       pause
       ;;
@@ -271,6 +283,8 @@ while true; do
     l)
       echo "More actions:"
       echo "  - Config file : ${CONFIG_FILE}"
+      echo "  - Xray config : /usr/local/etc/xray/config.json"
+      echo "  - Nginx conf  : /etc/nginx/sites-available/myapp.conf"
       echo "  - Certbot log : /var/log/letsencrypt/letsencrypt.log"
       pause
       ;;
