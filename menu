@@ -909,6 +909,7 @@ while true; do
     11) command -v htop >/dev/null 2>&1 && htop || top ;;
     12|x|0) echo "Exiting."; exit 0 ;;
     13) all_users_panel ;;
+    13) all_users_panel ;;
     l)
       echo "Config file : ${CONFIG_FILE}"
       echo "Xray config : ${XRAY_CONFIG}"
