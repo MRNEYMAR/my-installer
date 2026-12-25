@@ -178,7 +178,7 @@ ssh_menu() {
         echo "Host      : ${DOMAIN}"
         echo "Port HTTP : 80 | Port TLS : 443"
         echo "WS Path   : / (and /sshws)"
-        echo "Local     : 127.0.0.1:10003 -> 127.0.0.1:22"
+        echo "Local     : 127.0.0.1:80 -> 127.0.0.1:22"
         echo ""
         echo "Saved Payload:"
         get_saved_payload
@@ -904,8 +904,8 @@ draw_dashboard() {
   c_v=$( [[ "$s_vless" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
   c_m=$( [[ "$s_vmess" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
   c_m=$( [[ "$s_vmess" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
-  row "$(printf "  %-10s %-10s %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "10003" "$online_ssh")" \
-      "$(printf "  ${WHITE}%-10s${RESET} ${c_s}%-10s${RESET} %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "10003" "$online_ssh")"
+  row "$(printf "  %-10s %-10s %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "80" "$online_ssh")" \
+      "$(printf "  ${WHITE}%-10s${RESET} ${c_s}%-10s${RESET} %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "80" "$online_ssh")"
   row "$(printf "  %-10s %-10s %-9s %-8s %s" "Trojan" "$s_trojan" "$c_trojan" "10002" "0")" \
       "$(printf "  ${WHITE}%-10s${RESET} ${c_t}%-10s${RESET} %-9s %-8s %s" "Trojan" "$s_trojan" "$c_trojan" "10002" "0")"
   row "$(printf "  %-10s %-10s %-9s %-8s %s" "VLESS" "$s_vless" "$c_vless" "10001" "0")" \
@@ -969,7 +969,7 @@ while true; do
       echo "Domain : ${DOMAIN}"
       [[ -r "$TLS_CERT_FILE" ]] && openssl x509 -in "$TLS_CERT_FILE" -noout -subject -dates || echo "Cert missing."
       echo ""
-      ss -tlnp '( sport = :22 or sport = :80 or sport = :443 or sport = :10001 or sport = :10002 or sport = :10003 or sport = :10004 )' || true
+      ss -tlnp '( sport = :22 or sport = :80 or sport = :443 or sport = :10001 or sport = :10002 or sport = :80 or sport = :10004 )' || true
       pause
       ;;
     11)
