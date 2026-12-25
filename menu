@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-APP_VERSION="1.0.0-alpha.6"
 CONFIG_FILE="/etc/myapp/config.env"
 XRAY_CONFIG="/usr/local/etc/xray/config.json"
 SSH_DB="/etc/myapp/ssh-users.db"
@@ -16,94 +15,69 @@ DOMAIN="${DOMAIN:-unconfigured}"
 TLS_CERT_FILE="${TLS_CERT_FILE:-/etc/letsencrypt/live/${DOMAIN}/fullchain.pem}"
 TLS_KEY_FILE="${TLS_KEY_FILE:-/etc/letsencrypt/live/${DOMAIN}/privkey.pem}"
 
-BOX_W=58
+# ANSI Colors
+BLUE='\033[38;5;39m'
+CYAN='\033[38;5;45m'
+GREEN='\033[38;5;46m'
+RED='\033[38;5;196m'
+YELLOW='\033[38;5;226m'
+WHITE='\033[1;37m'
+DIM='\033[0;37m'
+RESET='\033[0m'
 
-hr_line() {
-  local left="$1" fill="$2" right="$3"
-  printf "%s" "$left"
-  for ((i = 0; i < BOX_W; i++)); do printf "%s" "$fill"; done
-  printf "%s\n" "$right"
+W=64 # Inner width
+
+hr_top() { printf "${BLUE}┌"; printf '─%.0s' $(seq 1 $W); printf "┐${RESET}\n"; }
+hr_mid() { printf "${BLUE}├"; printf '─%.0s' $(seq 1 $W); printf "┤${RESET}\n"; }
+hr_bot() { printf "${BLUE}└"; printf '─%.0s' $(seq 1 $W); printf "┘${RESET}\n"; }
+
+row() {
+  local plain="$1" colored="$2"
+  local pad=$((W - ${#plain}))
+  (( pad < 0 )) && pad=0
+  printf "${BLUE}│${RESET}%b%*s${BLUE}│${RESET}\n" "$colored" "$pad" ""
 }
 
-box_row() {
-  local text="$1"
-  printf "│ %-*s │\n" "$((BOX_W - 2))" "$text"
+draw_bar() {
+  local pct="$1" color="$2" width=18
+  local filled=$(( pct * width / 100 ))
+  (( filled > width )) && filled=$width
+  (( filled < 0 )) && filled=0
+  local empty=$(( width - filled ))
+  local bar=""
+  for ((i = 0; i < filled; i++)); do bar+="█"; done
+  local pad=""
+  for ((i = 0; i < empty; i++)); do pad+=" "; done
+  printf "${color}%s${RESET}%s" "$bar" "$pad"
 }
 
-box_center() {
-  local text="$1"
-  local len=${#text}
-  local inner=$((BOX_W - 2))
-  local pad_left=$(( (inner - len) / 2 ))
-  local pad_right=$(( inner - len - pad_left ))
-  printf "│%*s%s%*s │\n" "$pad_left" "" "$text" "$pad_right" ""
+service_active() {
+  systemctl is-active --quiet "$1" 2>/dev/null
 }
 
-box_kv() {
-  local label="$1" value="$2"
-  local max_val=$((BOX_W - 20))
-  if (( ${#value} <= max_val )); then
-    printf "│ %-15s : %-*s │\n" "$label" "$max_val" "$value"
-  else
-    printf "│ %-15s : %-*s │\n" "$label" "$max_val" "${value:0:$max_val}"
-    local rest="${value:$max_val}"
-    while [[ -n "$rest" ]]; do
-      printf "│ %-*s │\n" "$((BOX_W - 2))" "${rest:0:$((BOX_W - 2))}"
-      rest="${rest:$((BOX_W - 2))}"
-    done
-  fi
-}
-
-service_state() {
-  systemctl is-active --quiet "$1" 2>/dev/null && echo "ON" || echo "OFF"
-}
-
-port_state() {
-  ss -H -tln "( sport = :${1} )" 2>/dev/null | grep -q . && echo "LISTENING" || echo "OFF"
+port_listening() {
+  ss -H -tln "( sport = :${1} )" 2>/dev/null | grep -q .
 }
 
 human_bytes() {
-  local bytes="${1:-0}"
-  awk -v b="$bytes" 'BEGIN {
-    if (b >= 1073741824) printf "%.2f GiB", b/1073741824;
-    else if (b >= 1048576) printf "%.2f MiB", b/1048576;
-    else if (b >= 1024) printf "%.2f KiB", b/1024;
+  awk -v b="${1:-0}" 'BEGIN {
+    if (b >= 1073741824) printf "%.1f GiB", b/1073741824;
+    else if (b >= 1048576) printf "%.1f MiB", b/1048576;
+    else if (b >= 1024) printf "%.1f KiB", b/1024;
     else printf "%d B", b;
   }'
 }
 
-get_iface_bytes() {
-  local iface
-  iface=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
-  if [[ -n "$iface" && -r "/sys/class/net/${iface}/statistics/rx_bytes" ]]; then
-    local rx tx
-    rx=$(cat "/sys/class/net/${iface}/statistics/rx_bytes")
-    tx=$(cat "/sys/class/net/${iface}/statistics/tx_bytes")
-    human_bytes "$((rx + tx))"
+count_lines() {
+  if [[ -s "$1" ]]; then
+    grep -cve '^[[:space:]]*$' "$1" 2>/dev/null || true
   else
-    echo "N/A"
+    echo 0
   fi
 }
 
-get_vnstat_usage() {
-  local period="$1"
-  local val=""
-  if command -v vnstat >/dev/null 2>&1; then
-    local out
-    out=$(vnstat --oneline 2>/dev/null || true)
-    if [[ -n "$out" ]]; then
-      if [[ "$period" == "today" ]]; then
-        val=$(echo "$out" | awk -F';' '{print $6}')
-      else
-        val=$(echo "$out" | awk -F';' '{print $11}')
-      fi
-    fi
-  fi
-  if [[ -n "$val" && "$val" != "0" ]]; then
-    echo "$val"
-  else
-    get_iface_bytes
-  fi
+valid_user() {
+  [[ "$1" =~ ^[a-zA-Z0-9_-]{3,32}$ ]]
 }
 
 pause() {
@@ -111,27 +85,19 @@ pause() {
   read -r -p "Press Enter to continue..." _
 }
 
-count_lines() {
-  if [[ -s "$1" ]]; then grep -cve '^[[:space:]]*$' "$1" 2>/dev/null || true; else echo 0; fi
-}
-
-valid_user() {
-  [[ "$1" =~ ^[a-zA-Z0-9_-]{3,32}$ ]]
-}
-
 # --- SSH-WS Management ---
 ssh_menu() {
   while true; do
     clear 2>/dev/null || true
-    echo "=========================================="
-    echo "         SSH-WS Account Manager"
-    echo "=========================================="
+    echo -e "${BLUE}==========================================${RESET}"
+    echo -e "${WHITE}         SSH-WS Account Manager${RESET}"
+    echo -e "${BLUE}==========================================${RESET}"
     echo "1) Create SSH-WS User"
     echo "2) List SSH-WS Users"
     echo "3) Delete SSH-WS User"
     echo "4) Show Connection Info"
     echo "0) Back"
-    echo "------------------------------------------"
+    echo -e "${BLUE}------------------------------------------${RESET}"
     read -r -p "Select option: " opt
     echo ""
     case "$opt" in
@@ -157,7 +123,7 @@ ssh_menu() {
         echo "Password : ${pass}"
         echo "Port TLS : 443"
         echo "Port HTTP: 80"
-        echo "WS Path  : /sshws"
+        echo "Payload  : GET / HTTP/1.1[crlf]Host: ${DOMAIN}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
         echo "Expires  : ${exp_date}"
         pause
         ;;
@@ -184,11 +150,9 @@ ssh_menu() {
         ;;
       4)
         echo "=== SSH-WS Connection Info ==="
-        echo "Status   : $(service_state sshws)"
         echo "Host     : ${DOMAIN}"
-        echo "WS Path  : /sshws"
-        echo "Port TLS : 443"
-        echo "Port HTTP: 80"
+        echo "Port TLS : 443 | Port HTTP: 80"
+        echo "WS Path  : / (and /sshws)"
         echo "Local    : 127.0.0.1:10003 -> 127.0.0.1:22"
         pause
         ;;
@@ -198,7 +162,6 @@ ssh_menu() {
   done
 }
 
-# --- Xray JSON Helpers (Python 3) ---
 xray_add_client() {
   local tag="$1" user="$2" secret="$3"
   python3 - "$XRAY_CONFIG" "$tag" "$user" "$secret" <<'PY'
@@ -247,19 +210,18 @@ PY
   systemctl restart xray
 }
 
-# --- VLESS Management ---
 vless_menu() {
   while true; do
     clear 2>/dev/null || true
-    echo "=========================================="
-    echo "          VLESS WS Account Manager"
-    echo "=========================================="
+    echo -e "${BLUE}==========================================${RESET}"
+    echo -e "${WHITE}          VLESS WS Account Manager${RESET}"
+    echo -e "${BLUE}==========================================${RESET}"
     echo "1) Create VLESS User"
     echo "2) List VLESS Users"
     echo "3) Delete VLESS User"
     echo "4) Show Default VLESS Link"
     echo "0) Back"
-    echo "------------------------------------------"
+    echo -e "${BLUE}------------------------------------------${RESET}"
     read -r -p "Select option: " opt
     echo ""
     case "$opt" in
@@ -274,19 +236,11 @@ vless_menu() {
           echo "${user}|${uuid}|${exp_date}" >> "$VLESS_DB"
           echo ""
           echo "=== VLESS Account Created ==="
-          echo "User     : ${user}"
-          echo "UUID     : ${uuid}"
-          echo "Host     : ${DOMAIN}"
-          echo "Port TLS : 443"
-          echo "Path     : /vless"
-          echo "Expires  : ${exp_date}"
-          echo ""
           echo "vless://${uuid}@${DOMAIN}:443?encryption=none&security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Fvless#${user}-${DOMAIN}"
         fi
         pause
         ;;
       2)
-        echo "=== VLESS Users ==="
         if [[ ! -s "$VLESS_DB" ]]; then
           echo "No custom VLESS users created yet."
         else
@@ -304,13 +258,6 @@ vless_menu() {
         pause
         ;;
       4)
-        echo "=== Default VLESS WS TLS Info ==="
-        echo "Status   : $(port_state 10001)"
-        echo "Host     : ${DOMAIN}"
-        echo "Port     : 443 (TLS)"
-        echo "UUID     : ${VLESS_UUID:-not set}"
-        echo "Path     : /vless"
-        echo ""
         echo "vless://${VLESS_UUID:-UUID}@${DOMAIN}:443?encryption=none&security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Fvless#VLESS-${DOMAIN}"
         pause
         ;;
@@ -320,19 +267,18 @@ vless_menu() {
   done
 }
 
-# --- Trojan Management ---
 trojan_menu() {
   while true; do
     clear 2>/dev/null || true
-    echo "=========================================="
-    echo "         Trojan WS Account Manager"
-    echo "=========================================="
+    echo -e "${BLUE}==========================================${RESET}"
+    echo -e "${WHITE}         Trojan WS Account Manager${RESET}"
+    echo -e "${BLUE}==========================================${RESET}"
     echo "1) Create Trojan User"
     echo "2) List Trojan Users"
     echo "3) Delete Trojan User"
     echo "4) Show Default Trojan Link"
     echo "0) Back"
-    echo "------------------------------------------"
+    echo -e "${BLUE}------------------------------------------${RESET}"
     read -r -p "Select option: " opt
     echo ""
     case "$opt" in
@@ -348,19 +294,11 @@ trojan_menu() {
           echo "${user}|${pass}|${exp_date}" >> "$TROJAN_DB"
           echo ""
           echo "=== Trojan Account Created ==="
-          echo "User     : ${user}"
-          echo "Password : ${pass}"
-          echo "Host     : ${DOMAIN}"
-          echo "Port TLS : 443"
-          echo "Path     : /trojan"
-          echo "Expires  : ${exp_date}"
-          echo ""
           echo "trojan://${pass}@${DOMAIN}:443?security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Ftrojan#${user}-${DOMAIN}"
         fi
         pause
         ;;
       2)
-        echo "=== Trojan Users ==="
         if [[ ! -s "$TROJAN_DB" ]]; then
           echo "No custom Trojan users created yet."
         else
@@ -378,13 +316,6 @@ trojan_menu() {
         pause
         ;;
       4)
-        echo "=== Default Trojan WS TLS Info ==="
-        echo "Status   : $(port_state 10002)"
-        echo "Host     : ${DOMAIN}"
-        echo "Port     : 443 (TLS)"
-        echo "Password : ${TROJAN_PASSWORD:-not set}"
-        echo "Path     : /trojan"
-        echo ""
         echo "trojan://${TROJAN_PASSWORD:-PASS}@${DOMAIN}:443?security=tls&sni=${DOMAIN}&alpn=http%2F1.1&type=ws&host=${DOMAIN}&path=%2Ftrojan#TROJAN-${DOMAIN}"
         pause
         ;;
@@ -397,161 +328,208 @@ trojan_menu() {
 draw_dashboard() {
   clear 2>/dev/null || true
 
-  local os_name kernel cpu_name cpu_cores cpu_mhz load_avg cpu_usage
-  local ram_used ram_total ram_pct uptime_str ip_vps storage_str
-  local data_today data_month ssh_users
-  local c_ssh c_vless c_trojan
+  local os_name kernel cpu_name cpu_cores load_avg cpu_pct
+  local ram_used ram_total ram_pct ram_used_g ram_total_g
+  local disk_used disk_total disk_pct uptime_str ipv4 ipv6 iface rx_b tx_b
+  local c_ssh c_vless c_trojan online_ssh
 
   os_name=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d'"' -f2 || echo "Linux")
   kernel=$(uname -r)
-  cpu_name=$(awk -F': ' '/model name/{print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)
-  cpu_cores=$(nproc 2>/dev/null || echo "1")
-  cpu_mhz=$(awk -F': ' '/cpu MHz/{printf "%.0f", $2; exit}' /proc/cpuinfo 2>/dev/null || echo "0")
+  cpu_name=$(awk -F': ' '/model name/{print $2; exit}' /proc/cpuinfo 2>/dev/null | cut -c1-44 || uname -m)
+  cpu_cores=$(nproc 2>/dev/null || echo 1)
   load_avg=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "0.00")
-  cpu_usage=$(top -bn1 2>/dev/null | awk '/Cpu\(s\)/{printf "%.1f%%", 100 - $8; exit}' || echo "0.0%")
-  [[ -z "$cpu_usage" ]] && cpu_usage="0.0%"
+  cpu_pct=$(top -bn1 2>/dev/null | awk '/Cpu\(s\)/{printf "%d", 100 - $8; exit}' || echo 0)
+  [[ -z "$cpu_pct" ]] && cpu_pct=0
 
   ram_total=$(free -m | awk '/^Mem:/{print $2}')
   ram_used=$(free -m | awk '/^Mem:/{print $3}')
   ram_pct=$(awk -v u="$ram_used" -v t="$ram_total" 'BEGIN{printf "%d", (t>0 ? (u/t)*100 : 0)}')
+  ram_used_g=$(awk -v m="$ram_used" 'BEGIN{printf "%.1f", m/1024}')
+  ram_total_g=$(awk -v m="$ram_total" 'BEGIN{printf "%.1f", m/1024}')
+
+  disk_used=$(df -h / | awk 'NR==2{print $3}')
+  disk_total=$(df -h / | awk 'NR==2{print $2}')
+  disk_pct=$(df -h / | awk 'NR==2{gsub("%","",$5); print $5}')
+
   uptime_str=$(uptime -p 2>/dev/null | sed 's/^up //' || echo "unknown")
-  ip_vps=$(hostname -I 2>/dev/null | awk '{print $1}' || echo "unknown")
-  storage_str=$(df -h / | awk 'NR==2{printf "%s used (%s / %s)", $5, $3, $2}')
-  data_today=$(get_vnstat_usage today)
-  data_month=$(get_vnstat_usage month)
-  ssh_users=$(who 2>/dev/null | awk '{print $1}' | sort -u | wc -l || echo "0")
+  ipv4=$(hostname -I 2>/dev/null | awk '{print $1}' || echo "Not configured")
+  ipv6=$(ip -6 addr show scope global 2>/dev/null | awk '/inet6/{print $2; exit}' | cut -d'/' -f1 || true)
+  [[ -z "$ipv6" ]] && ipv6="Not configured"
+
+  iface=$(ip route show default 2>/dev/null | awk '{print $5; exit}' || echo "eth0")
+  if [[ -r "/sys/class/net/${iface}/statistics/rx_bytes" ]]; then
+    rx_b=$(cat "/sys/class/net/${iface}/statistics/rx_bytes")
+    tx_b=$(cat "/sys/class/net/${iface}/statistics/tx_bytes")
+  else
+    rx_b=0; tx_b=0
+  fi
 
   c_ssh=$(count_lines "$SSH_DB")
   c_vless=$(count_lines "$VLESS_DB")
   c_trojan=$(count_lines "$TROJAN_DB")
+  online_ssh=$(who 2>/dev/null | wc -l || echo 0)
 
-  local s_ssh s_nginx s_xray s_trojan s_sshws s_vless s_db
-  s_ssh=$(service_state ssh)
-  [[ "$s_ssh" == "OFF" ]] && s_ssh=$(service_state sshd)
-  s_nginx=$(service_state nginx)
-  s_xray=$(service_state xray)
-  s_trojan=$(port_state 10002)
-  s_sshws=$(service_state sshws)
-  s_vless=$(port_state 10001)
-  [[ -r "$CONFIG_FILE" ]] && s_db="OK" || s_db="MISSING"
+  local s_ssh="DOWN" s_nginx="DOWN" s_xray="DOWN" s_sshws="DOWN" s_vless="DOWN" s_trojan="DOWN"
+  local health_pts=0
+  service_active ssh || service_active sshd && { s_ssh="ACTIVE"; health_pts=$((health_pts + 2)); }
+  service_active nginx && { s_nginx="ACTIVE"; health_pts=$((health_pts + 2)); }
+  service_active xray && { s_xray="ACTIVE"; health_pts=$((health_pts + 2)); }
+  service_active sshws && { s_sshws="ACTIVE"; health_pts=$((health_pts + 2)); }
+  port_listening 10001 && s_vless="ACTIVE"
+  port_listening 10002 && s_trojan="ACTIVE"
+  [[ -r "$CONFIG_FILE" ]] && health_pts=$((health_pts + 2))
+  local health_pct=$((health_pts * 10))
+  local db_state="MISSING"
+  [[ -r "$CONFIG_FILE" ]] && db_state="OK"
 
-  hr_line "┌" "─" "┐"
-  box_center "Server Informations"
-  hr_line "├" "─" "┤"
-  box_kv "OS Linux" "$os_name"
-  box_kv "Kernel" "$kernel"
-  box_kv "CPU Name" "$cpu_name"
-  box_kv "CPU Info" "${cpu_cores} Cores @ ${cpu_mhz} MHz (load ${load_avg})"
-  box_kv "CPU Usage" "$cpu_usage"
-  box_kv "Total RAM" "${ram_used}MB / ${ram_total}MB (${ram_pct}%)"
-  box_kv "System Uptime" "$uptime_str"
-  box_kv "Current Domain" "$DOMAIN"
-  box_kv "IP-VPS" "$ip_vps"
-  box_kv "Storage" "$storage_str"
-  box_kv "Data Used Today" "$data_today"
-  box_kv "Data Used Month" "$data_month"
-  box_kv "Online SSH" "${ssh_users} active username(s), ${ssh_users} active-device estimate(s)"
-  hr_line "└" "─" "┘"
+  # Header Banner
+  hr_top
+  local hdr_plain="  DEIZZEN STACK  |  VPS CONSOLE                        ONLINE  "
+  local hdr_color="  ${WHITE}DEIZZEN STACK${RESET}  ${DIM}|${RESET}  ${CYAN}VPS CONSOLE${RESET}                        ${GREEN}● ONLINE${RESET} "
+  row "$hdr_plain" "$hdr_color"
+  hr_bot
+
+  # SERVER INFORMATION
+  hr_top
+  row "  SERVER INFORMATION" "  ${CYAN}SERVER INFORMATION${RESET}"
+  hr_mid
+  row "  OS          : ${os_name}" "  ${DIM}OS${RESET}          : ${WHITE}${os_name}${RESET}"
+  row "  Kernel      : ${kernel}" "  ${DIM}Kernel${RESET}      : ${WHITE}${kernel}${RESET}"
+  row "  CPU         : ${cpu_name}" "  ${DIM}CPU${RESET}         : ${WHITE}${cpu_name}${RESET}"
+  row "  Domain      : ${DOMAIN}" "  ${DIM}Domain${RESET}      : ${CYAN}${DOMAIN}${RESET}"
+  row "  Public IPv4 : ${ipv4}" "  ${DIM}Public IPv4${RESET} : ${WHITE}${ipv4}${RESET}"
+  row "  Public IPv6 : ${ipv6}" "  ${DIM}Public IPv6${RESET} : ${WHITE}${ipv6}${RESET}"
+  row "  Uptime      : ${uptime_str} (Load: ${load_avg})" "  ${DIM}Uptime${RESET}      : ${WHITE}${uptime_str} (Load: ${load_avg})${RESET}"
+  hr_bot
+
+  # SYSTEM PERFORMANCE
+  hr_top
+  row "  SYSTEM PERFORMANCE" "  ${CYAN}SYSTEM PERFORMANCE${RESET}"
+  hr_mid
+  local cpu_bar ram_bar disk_bar
+  cpu_bar=$(draw_bar "$cpu_pct" "$CYAN")
+  ram_bar=$(draw_bar "$ram_pct" "$CYAN")
+  disk_bar=$(draw_bar "$disk_pct" "$CYAN")
+  row "  CPU     : [18 chars bar]     ${cpu_pct}% (${cpu_cores} Cores)" \
+      "  ${DIM}CPU${RESET}     : ${cpu_bar}  ${WHITE}${cpu_pct}%${RESET} (${cpu_cores} Cores)"
+  row "  RAM     : [18 chars bar]     ${ram_pct}% (${ram_used_g}/${ram_total_g} GiB)" \
+      "  ${DIM}RAM${RESET}     : ${ram_bar}  ${WHITE}${ram_pct}%${RESET} (${ram_used_g}/${ram_total_g} GiB)"
+  row "  STORAGE : [18 chars bar]     ${disk_pct}% (${disk_used}/${disk_total})" \
+      "  ${DIM}STORAGE${RESET} : ${disk_bar}  ${WHITE}${disk_pct}%${RESET} (${disk_used}/${disk_total})"
+  hr_bot
+
+  # NETWORK PERFORMANCE
+  hr_top
+  row "  NETWORK PERFORMANCE" "  ${CYAN}NETWORK PERFORMANCE${RESET}"
+  hr_mid
+  row "  Download total : $(human_bytes "$rx_b")" "  ${DIM}Download total${RESET} : ${CYAN}$(human_bytes "$rx_b")${RESET}"
+  row "  Upload total   : $(human_bytes "$tx_b")" "  ${DIM}Upload total${RESET}   : ${CYAN}$(human_bytes "$tx_b")${RESET}"
+  row "  Combined       : $(human_bytes "$((rx_b + tx_b))")" "  ${DIM}Combined${RESET}       : ${CYAN}$(human_bytes "$((rx_b + tx_b))")${RESET}"
+  row "  Interface      : ${iface}" "  ${DIM}Interface${RESET}      : ${WHITE}${iface}${RESET}"
+  hr_bot
+
+  # SYSTEM HEALTH
+  hr_top
+  row "  SYSTEM HEALTH" "  ${CYAN}SYSTEM HEALTH${RESET}"
+  hr_mid
+  local hbar
+  hbar=$(draw_bar "$health_pct" "$GREEN")
+  row "  Health  : [18 chars bar]     ${health_pct}% (${health_pts}/10)" \
+      "  ${DIM}Health${RESET}  : ${hbar}  ${GREEN}${health_pct}% (${health_pts}/10)${RESET}"
+  hr_bot
+
+  # PROTOCOL & SERVICE STATUS
+  hr_top
+  row "  PROTOCOL & SERVICE STATUS" "  ${CYAN}PROTOCOL & SERVICE STATUS${RESET}"
+  hr_mid
+  row "  Protocol   Status     Accounts  Port     Online" \
+      "  ${WHITE}Protocol   Status     Accounts  Port     Online${RESET}"
+  hr_mid
+  local c_s c_t c_v
+  c_s=$( [[ "$s_sshws" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
+  c_t=$( [[ "$s_trojan" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
+  c_v=$( [[ "$s_vless" == "ACTIVE" ]] && echo "$GREEN" || echo "$RED" )
+  row "$(printf "  %-10s %-10s %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "10003" "$online_ssh")" \
+      "$(printf "  ${WHITE}%-10s${RESET} ${c_s}%-10s${RESET} %-9s %-8s %s" "SSH-WS" "$s_sshws" "$c_ssh" "10003" "$online_ssh")"
+  row "$(printf "  %-10s %-10s %-9s %-8s %s" "Trojan" "$s_trojan" "$c_trojan" "10002" "0")" \
+      "$(printf "  ${WHITE}%-10s${RESET} ${c_t}%-10s${RESET} %-9s %-8s %s" "Trojan" "$s_trojan" "$c_trojan" "10002" "0")"
+  row "$(printf "  %-10s %-10s %-9s %-8s %s" "VLESS" "$s_vless" "$c_vless" "10001" "0")" \
+      "$(printf "  ${WHITE}%-10s${RESET} ${c_v}%-10s${RESET} %-9s %-8s %s" "VLESS" "$s_vless" "$c_vless" "10001" "0")"
+  hr_bot
+
+  # MAIN MENU (2 columns)
+  hr_top
+  row "  MAIN MENU" "  ${CYAN}MAIN MENU${RESET}"
+  hr_mid
+  row "  01  SSH ACCOUNT MANAGEMENT      07  CHECK BANDWIDTH" \
+      "  ${YELLOW}01${RESET}  SSH ACCOUNT MANAGEMENT      ${YELLOW}07${RESET}  CHECK BANDWIDTH"
+  row "  02  TROJAN MANAGEMENT           08  ONLINE SSH ACCOUNTS" \
+      "  ${YELLOW}02${RESET}  TROJAN MANAGEMENT           ${YELLOW}08${RESET}  ONLINE SSH ACCOUNTS"
+  row "  03  VLESS MANAGEMENT            09  SERVER DIAGNOSTICS" \
+      "  ${YELLOW}03${RESET}  VLESS MANAGEMENT            ${YELLOW}09${RESET}  SERVER DIAGNOSTICS"
+  row "  04  RESTART SERVICES            10  BACKUP & RESTORE" \
+      "  ${YELLOW}04${RESET}  RESTART SERVICES            ${YELLOW}10${RESET}  BACKUP & RESTORE"
+  row "  05  RENEW SSL CERT              11  TASK MANAGER" \
+      "  ${YELLOW}05${RESET}  RENEW SSL CERT              ${YELLOW}11${RESET}  TASK MANAGER"
+  row "  06  REBOOT VPS                  12  EXIT" \
+      "  ${YELLOW}06${RESET}  REBOOT VPS                  ${RED}12${RESET}  EXIT"
+  row "  [L] MORE ACTIONS" \
+      "  ${YELLOW}[L]${RESET} ${CYAN}MORE ACTIONS${RESET}"
+  hr_bot
+
+  echo -e "  ${YELLOW}Powered by DEIZZEN${RESET} ${DIM}|${RESET} DB: ${GREEN}${db_state}${RESET} ${DIM}|${RESET} TZ: UTC"
   echo ""
-  printf "  SSH : %s   NGINX : %s   XRAY : %s   TROJAN : %s   SSH-WS : %s\n" \
-    "$s_ssh" "$s_nginx" "$s_xray" "$s_trojan" "$s_sshws"
-  printf "  VLESS : %s   DATABASE : %s\n" "$s_vless" "$s_db"
-  echo ""
-  hr_line "┌" "─" "┐"
-  box_row "     [01] SSHWS         [${c_ssh}]"
-  box_row "     [02] VLESS         [${c_vless}]"
-  box_row "     [03] TROJAN        [${c_trojan}]"
-  box_row "     [04] REBOOT"
-  box_row "     [05] RESTART"
-  box_row "     [06] RENEW CERT"
-  box_row "     [07] RUNNING STATUS"
-  box_row "     [08] USER BANDWIDTH"
-  box_row "     [09] CHECK BANDWIDTH"
-  box_row "     [10] TASK MANAGER"
-  box_row "     [11] BACKUP"
-  box_row "     [12] RESTORE"
-  box_row "     [x ] EXIT"
-  hr_line "└" "─" "┘"
-  echo ""
-  echo "[L] More actions"
-  echo "┌─────────────────────────────────────┐"
-  printf "│  Version : %-24s │\n" "$APP_VERSION"
-  echo "└─────────────────────────────────────┘"
 }
 
 while true; do
   draw_dashboard
-  read -r -p "Select menu : " choice
+  read -r -p "Select option (L = more, 12 = exit): " choice
   echo ""
   case "${choice,,}" in
     01|1) ssh_menu ;;
-    02|2) vless_menu ;;
-    03|3) trojan_menu ;;
+    02|2) trojan_menu ;;
+    03|3) vless_menu ;;
     04|4)
-      read -r -p "Reboot VPS now? Type YES: " confirm
-      [[ "$confirm" == "YES" ]] && reboot || echo "Cancelled."
-      pause
-      ;;
-    05|5)
       echo "Restarting all services..."
       for svc in nginx xray sshws certbot.timer; do
         systemctl restart "$svc" 2>/dev/null && echo "Restarted: $svc" || echo "Skipped: $svc"
       done
       pause
       ;;
+    05|5) certbot renew --dry-run; pause ;;
     06|6)
-      certbot renew --dry-run
+      read -r -p "Reboot VPS now? Type YES: " confirm
+      [[ "$confirm" == "YES" ]] && reboot || echo "Cancelled."
       pause
       ;;
     07|7)
+      command -v vnstat >/dev/null 2>&1 && vnstat || echo "vnstat not installed."
+      pause
+      ;;
+    08|8) who || true; pause ;;
+    09|9)
       echo "Domain : ${DOMAIN}"
-      echo "Cert   : ${TLS_CERT_FILE}"
       [[ -r "$TLS_CERT_FILE" ]] && openssl x509 -in "$TLS_CERT_FILE" -noout -subject -dates || echo "Cert missing."
       echo ""
-      ss -tlnp '( sport = :80 or sport = :443 or sport = :10001 or sport = :10002 or sport = :10003 )' || true
-      pause
-      ;;
-    08|8)
-      who || true
-      pause
-      ;;
-    09|9)
-      if command -v vnstat >/dev/null 2>&1; then
-        vnstat
-      else
-        echo "vnstat not installed; interface total: $(get_iface_bytes)"
-      fi
+      ss -tlnp '( sport = :22 or sport = :80 or sport = :443 or sport = :10001 or sport = :10002 or sport = :10003 )' || true
       pause
       ;;
     10)
-      if command -v htop >/dev/null 2>&1; then htop; else top; fi
-      ;;
-    11)
       mkdir -p /root/backups
       backup_file="/root/backups/myapp-backup-$(date +%F-%H%M%S).tar.gz"
       tar -czf "$backup_file" /etc/myapp /usr/local/etc/xray /etc/nginx/sites-available/myapp.conf 2>/dev/null || true
       echo "Backup created: ${backup_file}"
+      ls -lh /root/backups
       pause
       ;;
-    12)
-      ls -lh /root/backups 2>/dev/null || echo "No backups found in /root/backups."
-      pause
-      ;;
+    11) command -v htop >/dev/null 2>&1 && htop || top ;;
+    12|x|0) echo "Exiting."; exit 0 ;;
     l)
-      echo "More actions:"
-      echo "  - Config file : ${CONFIG_FILE}"
-      echo "  - Xray config : ${XRAY_CONFIG}"
-      echo "  - Nginx conf  : /etc/nginx/sites-available/myapp.conf"
-      echo "  - Certbot log : /var/log/letsencrypt/letsencrypt.log"
+      echo "Config file : ${CONFIG_FILE}"
+      echo "Xray config : ${XRAY_CONFIG}"
+      echo "Nginx conf  : /etc/nginx/sites-available/myapp.conf"
       pause
       ;;
-    x|0)
-      echo "Exiting."
-      exit 0
-      ;;
-    *)
-      echo "Invalid selection: $choice"
-      pause
-      ;;
+    *) echo "Invalid option: $choice"; pause ;;
   esac
 done
