@@ -2,11 +2,13 @@
 set -euo pipefail
 
 # -------------------------------------------------------------------
-# Mistah Neymar Multi-VPS Independent Installer
-# Works with ANY domain & extension (.com, .net, .org, .xyz, etc.)
-# - Zero-fail SSL (Reuse -> Let's Encrypt -> 10-yr Self-Signed)
-# - SSH-WS directly on 0.0.0.0:80 (custom CONNECT payloads)
-# - Nginx on 8080/443 (VLESS 10001, Trojan 10002, VMESS 10004)
+# Mistah Neymar Verified Multi-VPS One-Time Installer
+# - Exact working architecture:
+#   * SSH-WS (Python) DIRECTLY on 0.0.0.0:80 -> 127.0.0.1:22
+#     (Accepts custom CONNECT payloads without Nginx 400 errors)
+#   * Nginx on 8080 & 443 (proxies VLESS 10001, Trojan 10002, VMESS 10004)
+#   * Zero-fail SSL (Reuse -> Let's Encrypt -> 10-yr Self-Signed)
+#   * Works with ANY domain, subdomain, or extension (.com, .net, .xyz, etc.)
 # -------------------------------------------------------------------
 
 if [[ $EUID -ne 0 ]]; then
@@ -22,14 +24,18 @@ if [[ -z "$DOMAIN" || ! "$DOMAIN" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
 fi
 
 echo ""
-echo "Installing on domain: $DOMAIN"
+echo "=========================================="
+echo "  Installing Mistah Neymar Stack"
+echo "  Domain: $DOMAIN"
+echo "=========================================="
+
 apt-get update -y
 apt-get install -y curl wget tar unzip openssl iproute2 nginx certbot python3 socat ca-certificates jq vnstat
 
 # Free port 80 briefly for standalone cert check
 systemctl stop nginx sshws 2>/dev/null || true
 
-# --- 1. Bulletproof SSL Logic (Any Domain, Never Fails on Rate Limits) ---
+# --- 1. Zero-Fail SSL (Any Domain / Any Extension) ---
 CERT_DIR="/etc/letsencrypt/live/${DOMAIN}"
 mkdir -p "$CERT_DIR"
 
@@ -41,7 +47,7 @@ else
       --register-unsafely-without-email -d "$DOMAIN"; then
     echo "[SSL] Let's Encrypt certificate issued successfully."
   else
-    echo "[SSL] Let's Encrypt rate-limited or DNS not propagated."
+    echo "[SSL] Let's Encrypt rate-limited or DNS not ready."
     echo "[SSL] Generating 10-year self-signed fallback cert so install completes..."
     openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
       -keyout "${CERT_DIR}/privkey.pem" \
@@ -51,7 +57,7 @@ else
   fi
 fi
 
-# --- 2. Download & Run Core Installer with Exact Flags ---
+# --- 2. Run Core Installer with Exact Required Flags ---
 curl -fsSL "https://raw.githubusercontent.com/MRNEYMAR/my-installer/main/install.sh?$(date +%s)" -o /tmp/inner-install.sh
 chmod +x /tmp/inner-install.sh
 bash /tmp/inner-install.sh --full \
@@ -88,7 +94,7 @@ else:
 EOF
 fi
 
-# --- 4. Decouple Nginx (8080/443) & SSH-WS (0.0.0.0:80) ---
+# --- 4. Decouple Nginx (8080/443) & SSH-WS (0.0.0.0:80) [EXACT WORKING FIX] ---
 if [[ -f /etc/nginx/sites-available/myapp.conf ]]; then
   sed -i 's/listen 80;/listen 8080;/g; s/listen \[::\]:80;/listen [::]:8080;/g' /etc/nginx/sites-available/myapp.conf
   nginx -t && systemctl reload nginx || systemctl restart nginx
@@ -117,5 +123,8 @@ ss -tlnp | grep -E ':80 |:443 |:8080|:10001|:10002|:10004' || true
 echo ""
 echo "=========================================="
 echo "  full installation complete ($DOMAIN)"
-echo "  Run: menu"
+echo "  SSH-WS: 0.0.0.0:80 (Direct / Custom Payloads OK)"
+echo "  Nginx : 8080 / 443"
+echo "  Xray  : VLESS 10001 | Trojan 10002 | VMESS 10004"
+echo "  Run   : menu"
 echo "=========================================="
