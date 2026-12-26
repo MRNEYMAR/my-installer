@@ -53,7 +53,7 @@ fi
 # --- Pull & run your core installer + menu from GitHub ---
 curl -fsSL "https://raw.githubusercontent.com/MRNEYMAR/my-installer/main/install.sh?$(date +%s)" -o /tmp/inner-install.sh
 chmod +x /tmp/inner-install.sh
-bash /tmp/inner-install.sh "$DOMAIN" || true
+bash /tmp/inner-install.sh --full --domain "$DOMAIN" --cert-file "${CERT_DIR}/fullchain.pem" --key-file "${CERT_DIR}/privkey.pem"
 
 # --- Guarantee SSH-WS on 0.0.0.0:80 & Nginx on 8080/443 ---
 if [[ -f /etc/nginx/sites-available/myapp.conf ]]; then
