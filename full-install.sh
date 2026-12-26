@@ -6,6 +6,7 @@ set -euo pipefail
 # - Zero-fail SSL (Reuse -> Let's Encrypt -> 10-yr Self-Signed)
 # - SSH-WS (Python) directly on 0.0.0.0:80 -> 127.0.0.1:22
 # - Nginx on 8080/443 (VLESS 10001, Trojan 10002, VMESS 10004)
+# - Built-in HTML SSH Server Banner (/etc/issue.net)
 # - Works with ANY domain, subdomain, or extension
 # -------------------------------------------------------------------
 
@@ -104,12 +105,21 @@ if [[ -f /usr/local/bin/sshws-proxy.py ]]; then
   sed -i 's/TARGET_HOST = .*/TARGET_HOST = "127.0.0.1"/' /usr/local/bin/sshws-proxy.py
 fi
 
-# --- 5. Install Latest Menu (Port 80, Single Uppercase VMESS) ---
+# --- 5. Configure Internal SSH Server Banner (/etc/issue.net) ---
+cat > /etc/issue.net <<'BANNER_EOF'
+<br><h4 style="text-align: centerpiece"><big><big><small><small><font color="Lime"> </h4></small></small></small></small></font><p style="text-align:center"><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>ஜ</font><font color='Lime'>۩</font><font color='Lime'>۞</font><font color='Lime'>۩</font><font color='Lime'>ஜ</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><br><font color='yellow'>👑</font><u><b><font color='#ff00bd'>𝗠𝗶𝘀𝘁𝗮𝗵<b></b></font><font color='yellow'><b>𝗡𝗲𝘆𝗺𝗮𝗿🧑‍💻🐐</b></font><br><font color='#1ffff'>☎️ +𝟮𝟱𝟰𝟳𝟵𝟮𝟳𝟱𝟲𝟰𝟴𝟮</u><font color='yellow'> 🇰🇪👑</font><br><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>ஜ</font><font color='Lime'>۩</font><font color='Lime'>۞</font><font color='Lime'>۩</font><font color='Lime'>ஜ</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font><font color='Lime'>▬</font></b></font></p><h5
+BANNER_EOF
+
+sed -i '/^[#[:space:]]*Banner[[:space:]]/d' /etc/ssh/sshd_config
+echo "Banner /etc/issue.net" >> /etc/ssh/sshd_config
+sshd -t && systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+
+# --- 6. Install Latest Menu (Port 80, Single Uppercase VMESS) ---
 curl -fsSL "https://raw.githubusercontent.com/MRNEYMAR/my-installer/main/menu?$(date +%s)" -o /usr/local/bin/menu
 chmod +x /usr/local/bin/menu
 sed -i 's/10003/80/g' /usr/local/bin/menu
 
-# --- 6. Restart & Verify All Services ---
+# --- 7. Restart & Verify All Services ---
 systemctl daemon-reload
 systemctl enable xray sshws nginx vnstat 2>/dev/null || true
 systemctl restart xray sshws nginx
@@ -121,7 +131,7 @@ ss -tlnp | grep -E ':80 |:443 |:8080|:10001|:10002|:10004' || true
 echo ""
 echo "=========================================="
 echo "  full installation complete ($DOMAIN)"
-echo "  SSH-WS: 0.0.0.0:80"
+echo "  SSH-WS: 0.0.0.0:80 (Banner Enabled)"
 echo "  Nginx : 8080 / 443"
 echo "  Xray  : VLESS 10001 | Trojan 10002 | VMESS 10004"
 echo "  Run   : menu"
