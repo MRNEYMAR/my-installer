@@ -93,9 +93,37 @@ else:
 EOF
 fi
 
-# --- 4. Decouple Nginx (8080/443) & SSH-WS (0.0.0.0:80) ---
+# --- 4. Decouple Nginx (8080/443), Add /vmess Proxy & SSH-WS (0.0.0.0:80) ---
 if [[ -f /etc/nginx/sites-available/myapp.conf ]]; then
   sed -i 's/listen 80;/listen 8080;/g; s/listen \[::\]:80;/listen [::]:8080;/g' /etc/nginx/sites-available/myapp.conf
+
+  python3 - <<'EOF'
+path = "/etc/nginx/sites-available/myapp.conf"
+with open(path, "r") as f:
+    conf = f.read()
+
+vmess_block = """
+    location /vmess {
+        proxy_redirect off;
+        proxy_pass http://127.0.0.1:10004;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+"""
+
+if "location /vmess" not in conf:
+    conf = conf.replace("location / {", vmess_block + "\n    location / {")
+    with open(path, "w") as f:
+        f.write(conf)
+    print("[Nginx] OK: location /vmess -> 127.0.0.1:10004 added.")
+else:
+    print("[Nginx] OK: location /vmess already present.")
+EOF
+
   nginx -t && systemctl reload nginx || systemctl restart nginx
 fi
 
@@ -132,7 +160,7 @@ echo ""
 echo "=========================================="
 echo "  full installation complete ($DOMAIN)"
 echo "  SSH-WS: 0.0.0.0:80 (Banner Enabled)"
-echo "  Nginx : 8080 / 443"
+echo "  Nginx : 8080 / 443 (/vmess -> 10004)"
 echo "  Xray  : VLESS 10001 | Trojan 10002 | VMESS 10004"
 echo "  Run   : menu"
 echo "=========================================="
