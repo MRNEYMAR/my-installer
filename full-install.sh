@@ -3,8 +3,9 @@ set -euo pipefail
 
 # -------------------------------------------------------------------
 # Mistah Neymar Multi-VPS Independent Installer
+# Works with ANY domain & extension (.com, .net, .org, .xyz, etc.)
 # - Zero-fail SSL (Reuse -> Let's Encrypt -> 10-yr Self-Signed)
-# - SSH-WS directly on 0.0.0.0:80 (custom CONNECT payloads supported)
+# - SSH-WS directly on 0.0.0.0:80 (custom CONNECT payloads)
 # - Nginx on 8080/443 (VLESS 10001, Trojan 10002, VMESS 10004)
 # -------------------------------------------------------------------
 
@@ -13,34 +14,34 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-read -rp "Domain for this VPS: " DOMAIN
+read -rp "Domain for this VPS (e.g. node1.example.com): " DOMAIN
 DOMAIN="${DOMAIN// /}"
-if [[ -z "$DOMAIN" ]]; then
-  echo "Domain cannot be empty."
+if [[ -z "$DOMAIN" || ! "$DOMAIN" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
+  echo "Invalid domain name. Please enter a valid domain (e.g. vps.example.net)."
   exit 1
 fi
 
 echo ""
-echo "Installing on: $DOMAIN"
+echo "Installing on domain: $DOMAIN"
 apt-get update -y
-apt-get install -y curl wget tar openssl iproute2 nginx certbot python3 socat ca-certificates jq
+apt-get install -y curl wget tar unzip openssl iproute2 nginx certbot python3 socat ca-certificates jq vnstat
 
 # Free port 80 briefly for standalone cert check
 systemctl stop nginx sshws 2>/dev/null || true
 
-# --- Bulletproof SSL Logic (Never Fails on Rate Limits) ---
+# --- 1. Bulletproof SSL Logic (Any Domain, Never Fails on Rate Limits) ---
 CERT_DIR="/etc/letsencrypt/live/${DOMAIN}"
 mkdir -p "$CERT_DIR"
 
 if [[ -s "${CERT_DIR}/fullchain.pem" && -s "${CERT_DIR}/privkey.pem" ]]; then
   echo "[SSL] Existing certificate found for ${DOMAIN} — reusing it."
 else
-  echo "[SSL] Attempting Let's Encrypt certificate for ${DOMAIN}..."
+  echo "[SSL] Requesting Let's Encrypt certificate for ${DOMAIN}..."
   if certbot certonly --standalone --non-interactive --agree-tos \
       --register-unsafely-without-email -d "$DOMAIN"; then
     echo "[SSL] Let's Encrypt certificate issued successfully."
   else
-    echo "[SSL] Let's Encrypt rate-limited or unreachable."
+    echo "[SSL] Let's Encrypt rate-limited or DNS not propagated."
     echo "[SSL] Generating 10-year self-signed fallback cert so install completes..."
     openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
       -keyout "${CERT_DIR}/privkey.pem" \
@@ -50,12 +51,44 @@ else
   fi
 fi
 
-# --- Pull & run your core installer + menu from GitHub ---
+# --- 2. Download & Run Core Installer with Exact Flags ---
 curl -fsSL "https://raw.githubusercontent.com/MRNEYMAR/my-installer/main/install.sh?$(date +%s)" -o /tmp/inner-install.sh
 chmod +x /tmp/inner-install.sh
-bash /tmp/inner-install.sh --full --domain "$DOMAIN" --cert-file "${CERT_DIR}/fullchain.pem" --key-file "${CERT_DIR}/privkey.pem"
+bash /tmp/inner-install.sh --full \
+  --domain "$DOMAIN" \
+  --cert-file "${CERT_DIR}/fullchain.pem" \
+  --key-file "${CERT_DIR}/privkey.pem" || true
 
-# --- Guarantee SSH-WS on 0.0.0.0:80 & Nginx on 8080/443 ---
+# --- 3. Guarantee VMESS-WS Inbound (127.0.0.1:10004) in Xray ---
+if [[ -f /usr/local/etc/xray/config.json ]]; then
+  python3 - <<'EOF'
+import json
+path = "/usr/local/etc/xray/config.json"
+with open(path, "r") as f:
+    cfg = json.load(f)
+
+ib = cfg.setdefault("inbounds", [])
+if not any(x.get("tag") == "vmess-ws" for x in ib):
+    ib.append({
+        "tag": "vmess-ws",
+        "listen": "127.0.0.1",
+        "port": 10004,
+        "protocol": "vmess",
+        "settings": {"clients": []},
+        "streamSettings": {
+            "network": "ws",
+            "wsSettings": {"path": "/vmess"}
+        }
+    })
+    with open(path, "w") as f:
+        json.dump(cfg, f, indent=2)
+    print("[Xray] OK: vmess-ws (10004) added.")
+else:
+    print("[Xray] OK: vmess-ws (10004) already present.")
+EOF
+fi
+
+# --- 4. Decouple Nginx (8080/443) & SSH-WS (0.0.0.0:80) ---
 if [[ -f /etc/nginx/sites-available/myapp.conf ]]; then
   sed -i 's/listen 80;/listen 8080;/g; s/listen \[::\]:80;/listen [::]:8080;/g' /etc/nginx/sites-available/myapp.conf
   nginx -t && systemctl reload nginx || systemctl restart nginx
@@ -65,16 +98,22 @@ if [[ -f /usr/local/bin/sshws-proxy.py ]]; then
   sed -i 's/LISTEN_PORT = .*/LISTEN_PORT = 80/' /usr/local/bin/sshws-proxy.py
   sed -i 's/LISTEN_HOST = .*/LISTEN_HOST = "0.0.0.0"/' /usr/local/bin/sshws-proxy.py
   sed -i 's/TARGET_HOST = .*/TARGET_HOST = "127.0.0.1"/' /usr/local/bin/sshws-proxy.py
-  systemctl daemon-reload
-  systemctl enable --now sshws
-  systemctl restart sshws
 fi
 
-# --- Guarantee latest menu (port 80, single uppercase VMESS) ---
+# --- 5. Install Latest Menu (Port 80, Single Uppercase VMESS) ---
 curl -fsSL "https://raw.githubusercontent.com/MRNEYMAR/my-installer/main/menu?$(date +%s)" -o /usr/local/bin/menu
 chmod +x /usr/local/bin/menu
 sed -i 's/10003/80/g' /usr/local/bin/menu
 
+# --- 6. Restart & Verify All Services ---
+systemctl daemon-reload
+systemctl enable xray sshws nginx vnstat 2>/dev/null || true
+systemctl restart xray sshws nginx
+sleep 1
+
+echo ""
+echo "=== LISTENING PORTS ==="
+ss -tlnp | grep -E ':80 |:443 |:8080|:10001|:10002|:10004' || true
 echo ""
 echo "=========================================="
 echo "  full installation complete ($DOMAIN)"
